@@ -132,7 +132,11 @@ Signer makeCertificate(const char *name, const Signer *issuer, bool authority)
     X509_gmtime_adj(X509_getm_notBefore(s.cert), -3600);
     X509_gmtime_adj(X509_getm_notAfter(s.cert), 3600L * 24 * 365);
     X509_set_pubkey(s.cert, s.key);
-    X509_NAME_add_entry_by_txt(X509_get_subject_name(s.cert), "CN", MBSTRING_UTF8, reinterpret_cast<const unsigned char *>(name), -1, -1, 0);
+    // A name of its own, set on the certificate: OpenSSL 4 doesn't let a certificate's be changed in place.
+    X509_NAME *subject = X509_NAME_new();
+    X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_UTF8, reinterpret_cast<const unsigned char *>(name), -1, -1, 0);
+    X509_set_subject_name(s.cert, subject);
+    X509_NAME_free(subject);
     X509_set_issuer_name(s.cert, issuer ? X509_get_subject_name(issuer->cert) : X509_get_subject_name(s.cert));
     if (authority) {
         X509V3_CTX ctx;
