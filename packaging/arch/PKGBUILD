@@ -37,15 +37,17 @@ optdepends=(
   'edk2-ovmf: Try Starting It, for UEFI drives'
   'ldmtool: open Windows dynamic disks (from the AUR)'
 )
-source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz"
-        'openssl4.patch')
-sha256sums=('883f7ffd5aac8f0dbf3e7a765937c3c1ce25c3f7ba383b525f5ed37eeb40cfe6'
-            '935ef89cc9c69660492984c1c2b0192a4e4c516063f2b8906d4571e3015c2480')
+source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
+sha256sums=('883f7ffd5aac8f0dbf3e7a765937c3c1ce25c3f7ba383b525f5ed37eeb40cfe6')
 
-# 0.5.3 doesn't build with OpenSSL 4. The fix is in the source after it: drop this with the next release.
+# >>> only for this release (packaging/release.sh takes it out of the next one)
+# 0.5.3 doesn't build with OpenSSL 4; the fix is in the source after it.
+source+=('openssl4.patch')
+sha256sums+=('935ef89cc9c69660492984c1c2b0192a4e4c516063f2b8906d4571e3015c2480')
 prepare() {
   patch -d "$pkgname-$pkgver" -Np1 -i "$srcdir/openssl4.patch"
 }
+# <<<
 
 build() {
   rm -rf build  # makepkg keeps src/ between builds; an old cache breaks updates

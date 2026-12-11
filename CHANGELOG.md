@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.4
+- DiskAnvil builds with OpenSSL 4, which Arch has now. Before, building it there (the PKGBUILD too) stopped with "invalid conversion from const X509_NAME*"
+
 ## 0.5.3
 - Find Lost Files' viewer has the same icons as DiskAnvil. In its sandbox it couldn't read the desktop's icon theme (KDE keeps it in the home folder), so on a dark theme its toolbar had dark icons that were hard to see
 - Try a Repair First: throwing the stand-in away waits until nothing has it open. Before, it could stay behind when udev or UDisks were still looking at it
