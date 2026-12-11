@@ -34,6 +34,8 @@ sync_aur() { # message
     echo "==> AUR updated: https://aur.archlinux.org/packages/diskanvil"
 }
 set_pkgbuild() { # file version hash
+    # What's between the >>> and <<< lines (a patch) was only for the release it was added to.
+    sed -i '/^# >>> only for this release/,/^# <<</d' "$1"
     sed -i "s/^pkgver=.*/pkgver=$2/; s/^pkgrel=.*/pkgrel=1/; s/^sha256sums=.*/sha256sums=('$3')/" "$1"
 }
 
@@ -143,7 +145,8 @@ case "$cmd" in
         echo "==> building the current release ($old), then updating to $v in the same folder"
         # The PKGBUILD people have now: GitHub's main branch, as the last publish left it (0.5.1's
         # is DiskForge's, under the name it had then).
-        git show "origin/main:packaging/arch/PKGBUILD" > "$tmp/pkg/PKGBUILD" 2>/dev/null || cp "$pkgbuild" "$tmp/pkg/PKGBUILD"
+        # With the patches next to it, if it has any.
+        git archive origin/main:packaging/arch 2>/dev/null | tar -xC "$tmp/pkg" 2>/dev/null || git archive HEAD:packaging/arch | tar -xC "$tmp/pkg"
         try_makepkg "the current release $old doesn't build"
     else
         echo "==> no release on GitHub to update from, building $v on its own"
@@ -248,7 +251,8 @@ EOF
 
 sha256: \`$hash\`" >/dev/null
     set_pkgbuild "$pkgbuild" "$v" "$hash"
-    git commit -qm "release $v" "$pkgbuild"
+    git rm -q --ignore-unmatch 'packaging/arch/*.patch' # they were for the release before
+    git commit -qm "release $v" -- packaging/arch
     git push -q
     echo "==> $v is out: https://github.com/$repo/releases/tag/v$v"
     sync_aur "update to $v"
