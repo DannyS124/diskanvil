@@ -1,7 +1,7 @@
 # Maintainer: Danny S <48356907+DannyS124@users.noreply.github.com>
 pkgname=diskanvil
-pkgver=0.5.3
-pkgrel=2
+pkgver=0.5.4
+pkgrel=1
 pkgdesc='Disk manager for Linux that works like Windows Disk Management'
 arch=('x86_64')
 url='https://github.com/DannyS124/diskanvil'
@@ -38,16 +38,8 @@ optdepends=(
   'ldmtool: open Windows dynamic disks (from the AUR)'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
-sha256sums=('883f7ffd5aac8f0dbf3e7a765937c3c1ce25c3f7ba383b525f5ed37eeb40cfe6')
+sha256sums=('dc44c67ff8d0e3f57beb123fffbd273da1ed0222036e5e613d258a3c49823964')
 
-# >>> only for this release (packaging/release.sh takes it out of the next one)
-# 0.5.3 doesn't build with OpenSSL 4; the fix is in the source after it.
-source+=('openssl4.patch')
-sha256sums+=('935ef89cc9c69660492984c1c2b0192a4e4c516063f2b8906d4571e3015c2480')
-prepare() {
-  patch -d "$pkgname-$pkgver" -Np1 -i "$srcdir/openssl4.patch"
-}
-# <<<
 
 build() {
   rm -rf build  # makepkg keeps src/ between builds; an old cache breaks updates
