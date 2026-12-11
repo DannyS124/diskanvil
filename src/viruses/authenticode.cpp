@@ -51,12 +51,14 @@ quint32 u32(const QByteArray &d, qsizetype at)
     return qFromLittleEndian<quint32>(d.constData() + at);
 }
 
-QString nameOf(X509_NAME *name)
+// const since OpenSSL 4, where the certificate getters return const names.
+QString nameOf(const X509_NAME *name)
 {
     if (!name)
         return {};
     char text[256] = {};
-    if (X509_NAME_get_text_by_NID(name, NID_commonName, text, sizeof text) > 0)
+    // OpenSSL 1.1.1 takes it non-const here, though it doesn't change it
+    if (X509_NAME_get_text_by_NID(const_cast<X509_NAME *>(name), NID_commonName, text, sizeof text) > 0)
         return QString::fromUtf8(text);
     char *line = X509_NAME_oneline(name, nullptr, 0);
     const QString out = QString::fromUtf8(line);
