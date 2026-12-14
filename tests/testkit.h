@@ -77,4 +77,6 @@ int scanImage(const QString &path);
 int shadowImage(const QString &path);
 void raidTests();
 void lvmTests();
+void passrecoverTests();
+void componentsTests();
 void stopTests();

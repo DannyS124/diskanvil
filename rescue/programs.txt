@@ -9,6 +9,8 @@ mkfs.xfs       XFS
 fsck.fat       Check for Errors on FAT
 ntfsfix        Check for Errors on NTFS
 cryptsetup     encrypted partitions
+john           Recover a Forgotten Passphrase (John the Ripper)
+hashcat        Recover a Forgotten Passphrase (GPU)
 smartctl       Disk Health details
 wimlib-imagex  Make a Windows USB (splitting install.wim)
 fwupdmgr       Disk Health's firmware check

@@ -1,0 +1,155 @@
+// SPDX-FileCopyrightText: 2026 Danny S
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Recover a Forgotten Passphrase: the pure logic, no drives and no root. Format detection, the
+// engine/attack matrix, the candidate and variant generation, the scripts each engine builds,
+// and reading the found passphrase back out.
+
+#include "testkit.h"
+
+#include "../src/tools/passrecover.h"
+
+#include <QSet>
+
+using namespace passrecover;
+
+namespace {
+
+bool scriptFor(Format format, Engine engine, Attack attack, const QString &mask, QString *outScript)
+{
+    Job job;
+    job.format = format;
+    job.device = QStringLiteral("/dev/sdz9");
+    job.engine = engine;
+    job.attack = attack;
+    job.mask = mask;
+    if (attack != Attack::Mask || engine == Engine::Cryptsetup)
+        job.wordlistPath = QLatin1String(kWords);
+    *outScript = script(job);
+    return !outScript->isEmpty();
+}
+
+void detectTests()
+{
+    report(detect(QStringLiteral("crypto_LUKS")) == Format::Luks, QStringLiteral("passrecover: LUKS is detected"));
+    report(detect(QStringLiteral("BitLocker")) == Format::BitLocker, QStringLiteral("passrecover: BitLocker is detected"));
+    report(detect(QStringLiteral("crypto_TCRYPT")) == Format::VeraCrypt, QStringLiteral("passrecover: TCRYPT is VeraCrypt"));
+    report(detect(QStringLiteral("crypto_unknown")) == Format::VeraCrypt, QStringLiteral("passrecover: unknown crypto is tried as VeraCrypt"));
+    report(detect(QStringLiteral("ext4")) == Format::None, QStringLiteral("passrecover: a plain filesystem is not encrypted"));
+}
+
+void matrixTests()
+{
+    // cryptsetup and John handle all three formats; hashcat skips VeraCrypt.
+    report(supported(Format::Luks, Engine::Cryptsetup) && supported(Format::VeraCrypt, Engine::Cryptsetup)
+               && supported(Format::BitLocker, Engine::Cryptsetup),
+           QStringLiteral("passrecover: cryptsetup takes every format"));
+    report(supported(Format::Luks, Engine::John) && supported(Format::VeraCrypt, Engine::John)
+               && supported(Format::BitLocker, Engine::John),
+           QStringLiteral("passrecover: John takes every format"));
+    report(supported(Format::Luks, Engine::Hashcat) && supported(Format::BitLocker, Engine::Hashcat)
+               && !supported(Format::VeraCrypt, Engine::Hashcat),
+           QStringLiteral("passrecover: hashcat takes LUKS and BitLocker but not VeraCrypt"));
+    report(!supported(Format::None, Engine::Cryptsetup), QStringLiteral("passrecover: nothing is tried on an unencrypted volume"));
+
+    // A mask is for John/hashcat; cryptsetup has no mask of its own.
+    report(!supports(Engine::Cryptsetup, Attack::Mask), QStringLiteral("passrecover: cryptsetup has no mask attack"));
+    report(supports(Engine::Cryptsetup, Attack::Variants) && supports(Engine::Cryptsetup, Attack::Wordlist),
+           QStringLiteral("passrecover: cryptsetup does variants and word lists"));
+    report(supports(Engine::John, Attack::Mask) && supports(Engine::Hashcat, Attack::Mask),
+           QStringLiteral("passrecover: John and hashcat do masks"));
+}
+
+void variantTests()
+{
+    const QStringList v = variants({QStringLiteral("Summer")});
+    report(v.contains(QStringLiteral("Summer")), QStringLiteral("passrecover: the seed itself is tried"));
+    report(v.contains(QStringLiteral("summer")) && v.contains(QStringLiteral("SUMMER")),
+           QStringLiteral("passrecover: upper and lower case are tried"));
+    report(v.contains(QStringLiteral("Summer1")) && v.contains(QStringLiteral("summer123")),
+           QStringLiteral("passrecover: a digit or two on the end is tried"));
+    report(v.contains(QStringLiteral("summer2026")), QStringLiteral("passrecover: a year on the end is tried"));
+    report(v.contains(QStringLiteral("$umm3r")), QStringLiteral("passrecover: letter-for-symbol swaps are tried"));
+    report(QSet<QString>(v.begin(), v.end()).size() == v.size(), QStringLiteral("passrecover: there are no duplicate candidates"));
+
+    const QStringList capped = variants({QStringLiteral("abc"), QStringLiteral("def")}, 5);
+    report(capped.size() <= 5, QStringLiteral("passrecover: the candidate count is capped"));
+
+    report(variants({QStringLiteral("  ")}).isEmpty(), QStringLiteral("passrecover: blank seeds give nothing"));
+}
+
+void digitMaskTests()
+{
+    const QStringList four = digitMask(QStringLiteral("?d?d?d?d"));
+    report(four.size() == 10000, QStringLiteral("passrecover: a 4-digit mask is 10000 PINs"));
+    report(four.first() == QStringLiteral("0000") && four.last() == QStringLiteral("9999"),
+           QStringLiteral("passrecover: PINs run 0000 to 9999, zero-padded"));
+    report(digitMask(QStringLiteral("4")).size() == 10000, QStringLiteral("passrecover: a plain length works like a mask"));
+    report(digitMask(QStringLiteral("?l?l")).isEmpty(), QStringLiteral("passrecover: a letter mask is not a digit PIN"));
+    report(digitMask(QStringLiteral("?d?d?d?d?d?d?d?d?d?d")).isEmpty(), QStringLiteral("passrecover: too long a PIN is refused"));
+    report(digitMask(QString()).isEmpty(), QStringLiteral("passrecover: an empty mask gives nothing"));
+}
+
+void scriptTests()
+{
+    QString s;
+
+    // cryptsetup, per format: the right --type, --test-passphrase (read-only), the device, markers.
+    scriptFor(Format::Luks, Engine::Cryptsetup, Attack::Wordlist, {}, &s);
+    report(s.contains(QLatin1String("--test-passphrase")) && s.contains(QLatin1String("--type luks"))
+               && s.contains(QLatin1String("/dev/sdz9")) && s.contains(QLatin1String(kStart)) && s.contains(QLatin1String(kDone)),
+           QStringLiteral("passrecover: the LUKS cryptsetup script is read-only and complete"));
+    report(!s.contains(QLatin1String("luksFormat")) && !s.contains(QLatin1String("luksAddKey"))
+               && !s.contains(QLatin1String("luksChangeKey")) && !s.contains(QLatin1String("luksRemoveKey")),
+           QStringLiteral("passrecover: the cryptsetup script never writes a key slot"));
+
+    scriptFor(Format::VeraCrypt, Engine::Cryptsetup, Attack::Wordlist, {}, &s);
+    report(s.contains(QLatin1String("--veracrypt")) && s.contains(QLatin1String("--type tcrypt")),
+           QStringLiteral("passrecover: the VeraCrypt cryptsetup script passes --veracrypt"));
+
+    scriptFor(Format::BitLocker, Engine::Cryptsetup, Attack::Wordlist, {}, &s);
+    report(s.contains(QLatin1String("--type bitlk")), QStringLiteral("passrecover: the BitLocker cryptsetup script uses bitlk"));
+
+    // John: pull the hash out with the right extractor, then crack it.
+    scriptFor(Format::Luks, Engine::John, Attack::Wordlist, {}, &s);
+    report(s.contains(QLatin1String("luks2john")) && s.contains(QLatin1String("--wordlist=")),
+           QStringLiteral("passrecover: the John LUKS script extracts and runs a word list"));
+    scriptFor(Format::BitLocker, Engine::John, Attack::Mask, QStringLiteral("?d?d?d?d?d?d"), &s);
+    report(s.contains(QLatin1String("bitlocker2john")) && s.contains(QLatin1String("--mask=")),
+           QStringLiteral("passrecover: the John BitLocker mask script extracts and runs a mask"));
+    scriptFor(Format::VeraCrypt, Engine::John, Attack::Wordlist, {}, &s);
+    report(s.contains(QLatin1String("veracrypt2john")), QStringLiteral("passrecover: the John VeraCrypt script uses veracrypt2john"));
+
+    // hashcat: LUKS reads the device directly (mode 14600, no extractor); BitLocker uses 22100.
+    scriptFor(Format::Luks, Engine::Hashcat, Attack::Wordlist, {}, &s);
+    report(s.contains(QLatin1String("-m 14600")) && s.contains(QLatin1String("/dev/sdz9")) && !s.contains(QLatin1String("luks2john")),
+           QStringLiteral("passrecover: the hashcat LUKS script reads the device at mode 14600"));
+    scriptFor(Format::BitLocker, Engine::Hashcat, Attack::Mask, QStringLiteral("?d?d?d?d?d?d"), &s);
+    report(s.contains(QLatin1String("-m 22100")) && s.contains(QLatin1String("bitlocker2john")) && s.contains(QLatin1String("-a 3")),
+           QStringLiteral("passrecover: the hashcat BitLocker mask script uses 22100 and -a 3"));
+}
+
+void foundTests()
+{
+    const QString log = QStringLiteral("DISKANVIL-REC-START\nDISKANVIL-REC-TRY 40\nDISKANVIL-REC-FOUND hunter2\nDISKANVIL-REC-DONE\n");
+    report(foundPassphrase(log) == QStringLiteral("hunter2"), QStringLiteral("passrecover: the found passphrase is read back"));
+
+    const QString spaced = QStringLiteral("DISKANVIL-REC-FOUND correct horse battery\nDISKANVIL-REC-DONE\n");
+    report(foundPassphrase(spaced) == QStringLiteral("correct horse battery"),
+           QStringLiteral("passrecover: a passphrase with spaces survives"));
+
+    const QString none = QStringLiteral("DISKANVIL-REC-START\nDISKANVIL-REC-NONE\nDISKANVIL-REC-DONE\n");
+    report(foundPassphrase(none).isEmpty(), QStringLiteral("passrecover: no false find when nothing worked"));
+}
+
+} // namespace
+
+void passrecoverTests()
+{
+    detectTests();
+    matrixTests();
+    variantTests();
+    digitMaskTests();
+    scriptTests();
+    foundTests();
+}

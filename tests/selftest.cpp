@@ -1000,6 +1000,11 @@ int main(int argc, char *argv[])
         saveFilesTests();
     } else if (args.contains(QStringLiteral("--luks"))) {
         luksTests();
+    } else if (args.contains(QStringLiteral("--passrecover"))) {
+        passrecoverTests(); // pure logic: no root, no devices
+    } else if (args.contains(QStringLiteral("--components"))) {
+        componentsTests(); // pure logic: no root, no devices
+
     } else if (args.contains(QStringLiteral("--fat32"))) {
         fat32Tests();
         sdcardTests();

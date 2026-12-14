@@ -92,6 +92,9 @@ thin-provisioning-tools
 mdadm
 ldmtool
 cryptsetup
+# Recover a Forgotten Passphrase: john ships luks2john/bitlocker2john/veracrypt2john too.
+john
+hashcat
 sqlite3
 parted
 gdisk

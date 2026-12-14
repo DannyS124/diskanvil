@@ -111,6 +111,8 @@ add_library(diskanvil-core STATIC
     src/backup/savefiles.cpp src/backup/savefiles.h
     src/tools/linuxboot.cpp src/tools/linuxboot.h
     src/tools/tryrepair.cpp src/tools/tryrepair.h
+    src/tools/passrecover.cpp src/tools/passrecover.h
+    src/tools/components.cpp src/tools/components.h
     src/tools/winre.cpp src/tools/winre.h
     src/tools/testboot.cpp src/tools/testboot.h
     src/viruses/peinfo.cpp src/viruses/peinfo.h
@@ -248,6 +250,8 @@ add_library(diskanvil-ui STATIC
     src/backup/evidencedialog.cpp src/backup/evidencedialog.h
     src/tools/linuxbootdialog.cpp src/tools/linuxbootdialog.h
     src/tools/tryrepairdialog.cpp src/tools/tryrepairdialog.h
+    src/tools/passrecoverdialog.cpp src/tools/passrecoverdialog.h
+    src/tools/componentsdialog.cpp src/tools/componentsdialog.h
     src/tools/winredialog.cpp src/tools/winredialog.h
     src/tools/testbootdialog.cpp src/tools/testbootdialog.h
     src/tools/remotehelpdialog.cpp src/tools/remotehelpdialog.h
@@ -401,7 +405,7 @@ if(DISKANVIL_SELFTEST)
         tests/test_gpt.cpp tests/test_copy.cpp tests/test_blockmap.cpp
         tests/test_usage.cpp tests/test_backup.cpp
         tests/test_rescue.cpp tests/test_clone.cpp tests/test_system.cpp
-        tests/test_catalog.cpp tests/test_fuzz.cpp tests/test_health.cpp tests/test_jobs.cpp tests/test_recover.cpp tests/test_rescueusb.cpp tests/test_stickcheck.cpp tests/test_images.cpp tests/test_isomode.cpp tests/test_windows.cpp tests/test_lostfiles.cpp tests/test_viruses.cpp tests/test_registry.cpp tests/test_startup.cpp tests/test_boot.cpp tests/test_newids.cpp tests/testsign.cpp tests/testsign.h tests/test_raid.cpp tests/test_lvm.cpp)
+        tests/test_catalog.cpp tests/test_fuzz.cpp tests/test_health.cpp tests/test_jobs.cpp tests/test_recover.cpp tests/test_rescueusb.cpp tests/test_stickcheck.cpp tests/test_images.cpp tests/test_isomode.cpp tests/test_windows.cpp tests/test_lostfiles.cpp tests/test_viruses.cpp tests/test_registry.cpp tests/test_startup.cpp tests/test_boot.cpp tests/test_newids.cpp tests/testsign.cpp tests/testsign.h tests/test_raid.cpp tests/test_lvm.cpp tests/test_passrecover.cpp tests/test_components.cpp)
     diskanvil_add_data(diskanvil-selftest)
     target_link_libraries(diskanvil-selftest PRIVATE diskanvil-ui OpenSSL::Crypto)
     target_compile_definitions(diskanvil-selftest PRIVATE SOURCE_DIR="${CMAKE_SOURCE_DIR}")

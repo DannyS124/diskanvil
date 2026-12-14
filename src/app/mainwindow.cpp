@@ -72,6 +72,8 @@
 #include "theme.h"
 #include "testbootdialog.h"
 #include "thememaker.h"
+#include "componentsdialog.h"
+#include "passrecoverdialog.h"
 #include "tryrepairdialog.h"
 #include "winredialog.h"
 #include "updates.h"
@@ -559,6 +561,25 @@ void MainWindow::createActions()
             m_udisks->lock(*v);
     });
 
+    m_recoverPass = new QAction(themeIcon("object-unlocked", "dialog-password"), tr("Reco&ver Forgotten Passphrase…"), this);
+    m_recoverPass->setObjectName(QStringLiteral("recoverPass"));
+    m_recoverPass->setToolTip(tr("Locked out of your own encrypted drive? Try to find the passphrase by guesses, a word list "
+                                 "or a pattern. The drive is only read, and nothing leaves this computer."));
+    connect(m_recoverPass, &QAction::triggered, this, [this] {
+        const Volume *v = selectedVolume();
+        if (!v)
+            return;
+        const QString path = v->objectPath;
+        PassRecoverDialog dialog(v->device, v->fsType, volumeTitle(*v), this);
+        if (dialog.exec() != QDialog::Accepted || dialog.passphrase().isEmpty())
+            return;
+        // Accepted means the person found the passphrase and chose "Unlock Now".
+        if (const Volume *fresh = volumeByPath(path))
+            m_udisks->unlock(*fresh, dialog.passphrase());
+        else
+            gone();
+    });
+
 #ifdef Q_OS_WIN
     m_changePass = new QAction(themeIcon("document-encrypt", "dialog-password"), tr("Change BitLocker &Password…"), this);
 #else
@@ -966,6 +987,11 @@ void MainWindow::createActions()
     m_remoteHelp->setToolTip(tr("Someone you trust, on the same network, sees this screen and can use it, or works in a terminal"));
     connect(m_remoteHelp, &QAction::triggered, this, [this] { RemoteHelpDialog(toolParent()).exec(); });
 
+    m_components = new QAction(themeIcon("system-software-install", "package-x-generic"), tr("Optional &Components…"), this);
+    m_components->setObjectName(QStringLiteral("components"));
+    m_components->setToolTip(tr("Install only the extra programs you want — for recovering a passphrase, trying to start a drive, and more"));
+    connect(m_components, &QAction::triggered, this, [this] { ComponentsDialog(toolParent()).exec(); });
+
     m_netBoot = new QAction(themeIcon("network-server", "network-wired"), tr("Start Other PCs from This One…"), this);
     m_netBoot->setObjectName(QStringLiteral("netBoot"));
     m_netBoot->setToolTip(tr("Other PCs on the same network start DiskAnvil Live from this one, with nothing installed on them"));
@@ -1093,7 +1119,7 @@ void MainWindow::createActions()
     action->addSeparator();
     action->addActions({m_open, m_mount, m_unmount, m_safelyRemove});
     action->addSeparator();
-    action->addActions({m_unlock, m_lock, m_changePass, m_luksBackup, m_luksRestore});
+    action->addActions({m_unlock, m_lock, m_recoverPass, m_changePass, m_luksBackup, m_luksRestore});
     action->addSeparator();
     action->addActions({m_newPartition, m_format, m_resize, m_rename, m_typeFlags, m_check, m_startup, m_delete});
     action->addSeparator();
@@ -1162,6 +1188,8 @@ void MainWindow::createActions()
         tools->addAction(m_lookCloser);
         tools->addAction(m_productKey);
         tools->addAction(m_certificates);
+        if (ComponentsDialog::possible())
+            tools->addAction(m_components);
         tools->addSeparator();
 #ifdef Q_OS_WIN
         // Quick Fixes' tools, and add-ons (Linux commands), aren't in the Windows version yet.
@@ -1862,6 +1890,7 @@ void MainWindow::updateActions()
     m_safelyRemove->setEnabled(d && !d->isSystem && !d->isLoop && d->canPowerOff && !busy);
     m_unlock->setEnabled(v && v->encrypted && v->cleartextPath.isEmpty() && !busy);
     m_lock->setEnabled(v && v->encrypted && !v->cleartextPath.isEmpty() && !v->isSystem && !busy);
+    m_recoverPass->setEnabled(v && v->encrypted && v->cleartextPath.isEmpty() && !busy && PassRecoverDialog::possible(v->fsType));
 #ifdef Q_OS_WIN
     // BitLocker's password changes while it's unlocked; Windows' own drive uses the TPM.
     m_changePass->setEnabled(changeable && v && v->encrypted && !v->cleartextPath.isEmpty() && !v->isSystem);
@@ -2076,7 +2105,7 @@ void MainWindow::buildContextMenu(QMenu *menu)
 
     if (v) {
         menu->addSection(volumeTitle(*v));
-        add({m_open, m_usage, m_mount, m_unmount, m_unlock, m_lock});
+        add({m_open, m_usage, m_mount, m_unmount, m_unlock, m_recoverPass, m_lock});
 #ifndef Q_OS_WIN
         if (!v->mounts().isEmpty())
             add({m_whoUses});
