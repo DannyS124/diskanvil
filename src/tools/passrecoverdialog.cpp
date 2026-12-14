@@ -167,6 +167,10 @@ PassRecoverDialog::PassRecoverDialog(const QString &device, const QString &fsTyp
     form->addRow(tr("Format:"), new QLabel(formatName(m_format)));
     form->addRow(tr("How to try:"), m_engine);
     form->addRow(tr("What to try:"), m_attack);
+    // The cracking engine is always cryptsetup now (it tests passphrases straight against LUKS,
+    // BitLocker and VeraCrypt, with no external tools). Keep the combo for the code that reads it,
+    // but hide its row — there's nothing to choose. Hashcat/John live on only behind Show Hash.
+    form->setRowVisible(m_engine, false);
 
     m_resultBox = new QFrame;
     m_resultBox->setObjectName(QStringLiteral("resultBox"));
@@ -304,17 +308,10 @@ Attack PassRecoverDialog::currentAttack() const
 
 void PassRecoverDialog::rebuildEngines()
 {
+    // One engine now: cryptsetup tests each guess straight against the drive. It works on every
+    // format and cipher (LUKS1/2, BitLocker, VeraCrypt) with no external tools and no false matches.
     m_engine->clear();
-    // The order sets the default. For BitLocker and VeraCrypt the header hash extracts cleanly,
-    // so hash-cracking leads. For LUKS the common extractors can't handle modern ciphers and GPU
-    // cracking of Argon2 is hopeless, so trying each guess against the drive leads instead.
-    const QVector<Engine> order = m_format == Format::Luks
-        ? QVector<Engine>{Engine::Cryptsetup, Engine::Hashcat, Engine::John}
-        : QVector<Engine>{Engine::Hashcat, Engine::John, Engine::Cryptsetup};
-    for (Engine e : order) {
-        if (supported(m_format, e))
-            m_engine->addItem(engineName(e), int(e));
-    }
+    m_engine->addItem(engineName(Engine::Cryptsetup), int(Engine::Cryptsetup));
     rebuildAttacks();
     updateInputs();
 }

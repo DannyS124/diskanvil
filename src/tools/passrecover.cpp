@@ -284,24 +284,18 @@ QString script(const Job &job)
         return s.join(QLatin1Char('\n')) + QLatin1Char('\n');
     }
 
-    // John and hashcat both crack a hash pulled out of the header. LUKS on hashcat is the one
-    // case that needs no extractor: hashcat reads the device itself.
-    const bool hashcatReadsDevice = job.engine == Engine::Hashcat && job.format == Format::Luks;
-    // find_tool is needed to locate john/hashcat even when no extractor runs, so define it first.
+    // John and hashcat both crack a hash pulled out of the header.
     s << findToolFn();
-    if (!hashcatReadsDevice) {
+
+    if (job.engine == Engine::John) {
+        // John only reads its own *2john hash format (luks2john is LUKS1-only in practice).
         const QString tool = extractorName(job.format);
         s << QStringLiteral("EX=$(find_tool %1) || { echo '%2 %1 is not installed'; echo %3; exit 1; }")
                  .arg(q(tool), QLatin1String(kError), QLatin1String(kDone));
-        // Keep what the extractor says: the installed one may be too old for the drive's cipher.
         s << QStringLiteral("ERR=$(\"$EX\" %1 2>&1 >%2)").arg(dev, hash);
         s << QStringLiteral("[ -s %1 ] || { echo \"%2 couldn't get a crackable hash from this drive ($ERR). Its "
-                            "encryption may be too new for the installed tools; try 'against the drive' instead.\"; "
-                            "echo %3; exit 1; }")
+                            "encryption may be too new for John; try 'against the drive' instead.\"; echo %3; exit 1; }")
                  .arg(hash, QLatin1String(kError), QLatin1String(kDone));
-    }
-
-    if (job.engine == Engine::John) {
         s << QStringLiteral("JOHN=$(find_tool john) || { echo '%1 john is not installed'; echo %2; exit 1; }")
                  .arg(QLatin1String(kError), QLatin1String(kDone));
         QString run = QStringLiteral("\"$JOHN\" --pot=%1").arg(pot);
@@ -318,27 +312,55 @@ QString script(const Job &job)
                             "| grep ':' | head -n1 | cut -d: -f2-)")
                  .arg(pot, hash);
     } else { // hashcat
-        const int mode = hashcatMode(job.format);
-        const QString target = hashcatReadsDevice ? dev : hash;
         s << QStringLiteral("HC=$(find_tool hashcat) || { echo '%1 hashcat is not installed'; echo %2; exit 1; }")
                  .arg(QLatin1String(kError), QLatin1String(kDone));
-        QString run = QStringLiteral("\"$HC\" -m %1 --potfile-path=%2 -D 1,2").arg(QString::number(mode), pot);
+        // MODE and TARGET are decided below (at run time for LUKS, since the right tool and hashcat
+        // mode depend on the LUKS version — which the static code can't know).
+        if (job.format == Format::Luks) {
+            s << QStringLiteral("VER=$(cryptsetup luksDump %1 2>/dev/null | awk '/^Version:/{print $2; exit}')").arg(dev);
+            s << QStringLiteral("if [ \"$VER\" = 2 ]; then");
+            // LUKS2: hashcat mode 34100 via its own extractor (argon2 + SHA-256 + AES only).
+            s << QStringLiteral("  EX=$(find_tool luks2hashcat.py luks2hashcat) || { echo '%1 luks2hashcat.py is not "
+                                "installed (it ships with hashcat)'; echo %2; exit 1; }")
+                     .arg(QLatin1String(kError), QLatin1String(kDone));
+            s << QStringLiteral("  ERR=$(\"$EX\" %1 2>&1 >%2)").arg(dev, hash);
+            s << QStringLiteral("  [ -s %1 ] || { echo \"%2 couldn't extract a LUKS2 hash ($ERR). hashcat only takes "
+                                "LUKS2 that uses argon2 + SHA-256 + AES; otherwise use 'against the drive'.\"; echo %3; "
+                                "exit 1; }")
+                     .arg(hash, QLatin1String(kError), QLatin1String(kDone));
+            s << QStringLiteral("  MODE=34100; TARGET=%1").arg(hash);
+            s << QStringLiteral("else");
+            // LUKS1: hashcat mode 14600 reads the device header directly.
+            s << QStringLiteral("  MODE=14600; TARGET=%1").arg(dev);
+            s << QStringLiteral("fi");
+        } else { // BitLocker
+            const QString tool = extractorName(job.format);
+            s << QStringLiteral("EX=$(find_tool %1) || { echo '%2 %1 is not installed'; echo %3; exit 1; }")
+                     .arg(q(tool), QLatin1String(kError), QLatin1String(kDone));
+            s << QStringLiteral("ERR=$(\"$EX\" %1 2>&1 >%2)").arg(dev, hash);
+            s << QStringLiteral("[ -s %1 ] || { echo \"%2 couldn't get a crackable hash from this drive ($ERR).\"; "
+                                "echo %3; exit 1; }")
+                     .arg(hash, QLatin1String(kError), QLatin1String(kDone));
+            s << QStringLiteral("MODE=%1; TARGET=%2").arg(QString::number(hashcatMode(job.format)), hash);
+        }
+        QString run = QStringLiteral("\"$HC\" -m \"$MODE\" --potfile-path=%1 -D 1,2").arg(pot);
         if (job.attack == Attack::Mask)
-            run += QStringLiteral(" -a 3 %1 %2").arg(target, q(job.mask));
+            run += QStringLiteral(" -a 3 \"$TARGET\" %1").arg(q(job.mask));
         else
-            run += QStringLiteral(" -a 0 %1 %2").arg(target, words);
+            run += QStringLiteral(" -a 0 \"$TARGET\" %1").arg(words);
         s << run;
         s << QStringLiteral("rc=$?");
         // hashcat writes the potfile only on a genuine crack, so read the result from there — never
         // from --show's stdout, which also prints diagnostics that must not be mistaken for a match.
         s << QStringLiteral("PASS=");
-        s << QStringLiteral("[ -s %2 ] && PASS=$(\"$HC\" -m %1 --potfile-path=%2 --show %3 2>/dev/null | head -n1 | cut -d: -f2-)")
-                 .arg(QString::number(mode), pot, target);
-        // An exit that is neither 'cracked' (0) nor 'exhausted' (1) is a real failure — most often
-        // LUKS2, which hashcat can't read. Report that honestly instead of inventing a passphrase.
+        s << QStringLiteral("[ -s %1 ] && PASS=$(\"$HC\" -m \"$MODE\" --potfile-path=%1 --show \"$TARGET\" 2>/dev/null "
+                            "| head -n1 | cut -d: -f2-)")
+                 .arg(pot);
+        // An exit that is neither 'cracked' (0) nor 'exhausted' (1) is a real failure (bad hardware
+        // backend, unsupported variant). Report it honestly instead of inventing a passphrase.
         s << QStringLiteral("if [ -z \"$PASS\" ] && [ \"$rc\" -ne 0 ] && [ \"$rc\" -ne 1 ]; then "
-                            "echo \"%1 hashcat couldn't read this drive (most likely LUKS2, which hashcat can't crack). "
-                            "Use the 'against the drive' engine instead.\"; echo %2; exit 1; fi")
+                            "echo \"%1 hashcat couldn't run on this drive (rc=$rc) — the installed GPU backend may not "
+                            "support it. Use the 'against the drive' engine instead.\"; echo %2; exit 1; fi")
                  .arg(QLatin1String(kError), QLatin1String(kDone));
     }
 
@@ -363,7 +385,6 @@ QString extractScript(Format format, const QString &device)
 {
     const QString dev = q(device);
     const QString hash = q(QLatin1String(kHash));
-    const QString tool = extractorName(format);
 
     QStringList s;
     s << QStringLiteral("set +e");
@@ -373,8 +394,20 @@ QString extractScript(Format format, const QString &device)
     s << QStringLiteral("trap 'rm -f %1' EXIT").arg(QLatin1String(kHash));
     s << QStringLiteral("rm -f %1").arg(hash);
     s << findToolFn();
-    s << QStringLiteral("EX=$(find_tool %1) || { echo '%2 %1 is not installed'; echo %3; exit 1; }")
-             .arg(q(tool), QLatin1String(kError), QLatin1String(kDone));
+
+    if (format == Format::Luks) {
+        // Pick the extractor by LUKS version: LUKS2 → luks2hashcat.py ($luks$2$…, hashcat mode
+        // 34100, crackable on a real GPU elsewhere); LUKS1 → luks2john ($luks$1$…, hashcat 14600).
+        s << QStringLiteral("VER=$(cryptsetup luksDump %1 2>/dev/null | awk '/^Version:/{print $2; exit}')").arg(dev);
+        s << QStringLiteral("if [ \"$VER\" = 2 ]; then EX=$(find_tool luks2hashcat.py luks2hashcat); "
+                            "else EX=$(find_tool luks2john); fi");
+        s << QStringLiteral("[ -n \"$EX\" ] || { echo '%1 the hash extractor (luks2hashcat.py / luks2john) is not "
+                            "installed'; echo %2; exit 1; }")
+                 .arg(QLatin1String(kError), QLatin1String(kDone));
+    } else {
+        s << QStringLiteral("EX=$(find_tool %1) || { echo '%2 %1 is not installed'; echo %3; exit 1; }")
+                 .arg(q(extractorName(format)), QLatin1String(kError), QLatin1String(kDone));
+    }
     s << QStringLiteral("ERR=$(\"$EX\" %1 2>&1 >%2)").arg(dev, hash);
     s << QStringLiteral("[ -s %1 ] || { echo \"%2 couldn't get a crackable hash from this drive ($ERR). Its "
                         "encryption may be too new for the installed tools.\"; echo %3; exit 1; }")
@@ -403,7 +436,8 @@ QString crackingHint(Format format)
     switch (format) {
     case Format::Luks:
         return QCoreApplication::translate(
-            "passrecover", "Crack it with hashcat mode 14600, or John the Ripper. Only LUKS1 with an older cipher extracts this way.");
+            "passrecover", "Crack it with hashcat: a $luks$2$ hash is LUKS2 (mode 34100), a $luks$1$ hash is LUKS1 (mode 14600). "
+            "John the Ripper also reads LUKS1.");
     case Format::BitLocker:
         return QCoreApplication::translate("passrecover", "Crack it with hashcat mode 22100, or John the Ripper.");
     case Format::VeraCrypt:

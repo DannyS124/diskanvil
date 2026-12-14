@@ -58,6 +58,21 @@ bool writeWords(const QStringList &words)
     return true;
 }
 
+bool makeVeraCrypt(const QString &path, const QString &pass)
+{
+    QProcess p;
+    p.start(QStringLiteral("veracrypt"),
+            {QStringLiteral("--text"), QStringLiteral("--create"), path, QStringLiteral("--size"), QStringLiteral("10M"),
+             QStringLiteral("--password"), pass, QStringLiteral("--volume-type"), QStringLiteral("normal"),
+             QStringLiteral("--encryption"), QStringLiteral("AES"), QStringLiteral("--hash"), QStringLiteral("sha-512"),
+             QStringLiteral("--filesystem"), QStringLiteral("FAT"), QStringLiteral("--pim"), QStringLiteral("0"),
+             QStringLiteral("--keyfiles"), QString(), QStringLiteral("--random-source"), QStringLiteral("/dev/urandom")});
+    if (!p.waitForStarted(5000))
+        return false;
+    p.waitForFinished(120000);
+    return p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+}
+
 Job luksJob(const QString &device, Engine engine, Attack attack)
 {
     Job j;
@@ -131,6 +146,29 @@ void recoverLiveTests()
     report(!outp.contains(QLatin1String("command not found")) && !outp.contains(QLatin1String("syntax error"))
                && outp.contains(QLatin1String(kDone)),
            QStringLiteral("recover-live: the Show-Hash extract script has no shell errors"), outp.right(120));
+
+    // 6. VeraCrypt, through the same cryptsetup engine. Needs the veracrypt tool to make a test
+    //    container (cryptsetup can open one but not create one), so skip cleanly when it's absent.
+    if (QStandardPaths::findExecutable(QStringLiteral("veracrypt")).isEmpty()) {
+        out << "SKIP  recover-live: veracrypt isn't installed (VeraCrypt brute test)" << Qt::endl;
+    } else {
+        const QString vc = dir.filePath(QStringLiteral("vc.hc"));
+        if (!makeVeraCrypt(vc, QStringLiteral("banana"))) {
+            report(false, QStringLiteral("recover-live: couldn't make a test VeraCrypt container"));
+        } else {
+            report(true, QStringLiteral("recover-live: made a VeraCrypt test container"));
+            writeWords({QStringLiteral("apple"), QStringLiteral("banana"), QStringLiteral("cherry")});
+            Job j;
+            j.format = Format::VeraCrypt;
+            j.device = vc;
+            j.engine = Engine::Cryptsetup;
+            j.attack = Attack::Wordlist;
+            j.wordlistPath = QLatin1String(kWords);
+            outp = runScript(script(j));
+            report(foundPassphrase(outp) == QStringLiteral("banana"),
+                   QStringLiteral("recover-live: cryptsetup brute-forces a VeraCrypt container"), outp.right(120));
+        }
+    }
 
     QFile::remove(QLatin1String(kWords));
     QFile::remove(QLatin1String(kHash));

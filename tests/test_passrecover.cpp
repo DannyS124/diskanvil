@@ -120,12 +120,17 @@ void scriptTests()
     scriptFor(Format::VeraCrypt, Engine::John, Attack::Wordlist, {}, &s);
     report(s.contains(QLatin1String("veracrypt2john")), QStringLiteral("passrecover: the John VeraCrypt script uses veracrypt2john"));
 
-    // hashcat: LUKS reads the device directly (mode 14600, no extractor); BitLocker uses 22100.
+    // hashcat on LUKS decides at run time by version: LUKS2 → luks2hashcat.py + mode 34100,
+    // LUKS1 → the device at mode 14600.
     scriptFor(Format::Luks, Engine::Hashcat, Attack::Wordlist, {}, &s);
-    report(s.contains(QLatin1String("-m 14600")) && s.contains(QLatin1String("/dev/sdz9")) && !s.contains(QLatin1String("luks2john")),
-           QStringLiteral("passrecover: the hashcat LUKS script reads the device at mode 14600"));
+    report(s.contains(QLatin1String("luks2hashcat")) && s.contains(QLatin1String("MODE=34100"))
+               && s.contains(QLatin1String("MODE=14600")) && s.contains(QLatin1String("/dev/sdz9"))
+               && s.contains(QLatin1String("Version:")),
+           QStringLiteral("passrecover: the hashcat LUKS script picks the extractor and mode by version"));
+    // BitLocker is a fixed mode 22100, extracted with bitlocker2john; mask uses -a 3.
     scriptFor(Format::BitLocker, Engine::Hashcat, Attack::Mask, QStringLiteral("?d?d?d?d?d?d"), &s);
-    report(s.contains(QLatin1String("-m 22100")) && s.contains(QLatin1String("bitlocker2john")) && s.contains(QLatin1String("-a 3")),
+    report(s.contains(QLatin1String("MODE=22100")) && s.contains(QLatin1String("bitlocker2john"))
+               && s.contains(QLatin1String("-a 3")),
            QStringLiteral("passrecover: the hashcat BitLocker mask script uses 22100 and -a 3"));
 }
 
