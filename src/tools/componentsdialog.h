@@ -36,8 +36,8 @@ protected:
 private:
     void fill();
     void refreshStatuses();
-    void updateInstallButton();
-    void install();
+    void updateApplyButton();
+    void apply();
 
     QVector<components::Feature> m_features;
     components::Manager m_manager;
@@ -46,7 +46,7 @@ private:
     QTreeWidget *m_list;
     QPlainTextEdit *m_output;
     QLabel *m_status;
-    QPushButton *m_install;
+    QPushButton *m_apply;
     QPushButton *m_close;
     QProcess *m_process = nullptr;
 };

@@ -12,8 +12,6 @@
 
 #include "passrecover.h"
 
-#include <functional>
-
 class QCheckBox;
 class QComboBox;
 class QFrame;
@@ -48,6 +46,8 @@ private:
     void updateInputs();
     void start();
     void stop();
+    void showHash();
+    void presentHash(const QString &hash);
     void onFound(const QString &pass);
     passrecover::Engine currentEngine() const;
     passrecover::Attack currentAttack() const;
@@ -76,6 +76,7 @@ private:
     QPushButton *m_copy;
     QPushButton *m_start;
     QPushButton *m_stop;
+    QPushButton *m_showHash;
     QPushButton *m_unlock;
     QPushButton *m_close;
     QProcess *m_process = nullptr;

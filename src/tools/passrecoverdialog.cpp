@@ -5,6 +5,7 @@
 
 #include "applog.h"
 #include "dialogs.h"
+#include "hostprocess.h"
 #include "rescuestick.h"
 
 #include <QCheckBox>
@@ -43,21 +44,26 @@ QStringList asRoot(const QString &script)
     Q_UNUSED(script)
     return {};
 #else
-    return rescue::runningInRescue() && ::geteuid() != 0
-               ? QStringList{QStringLiteral("sudo"), QStringLiteral("-n"), QStringLiteral("bash"), QStringLiteral("-c"), script}
-               : QStringList{QStringLiteral("bash"), QStringLiteral("-c"), script};
+    // Reading the drive needs root. DiskAnvil Live has passwordless sudo; on a PC the admin
+    // password goes through pkexec. Already root (or Live's root): run it straight.
+    const QStringList inner{QStringLiteral("bash"), QStringLiteral("-c"), script};
+    if (rescue::runningInRescue())
+        return QStringList{QStringLiteral("sudo"), QStringLiteral("-n")} + inner;
+    if (::geteuid() != 0)
+        return host::command(QStringList{QStringLiteral("pkexec")} + inner);
+    return host::command(inner);
 #endif
 }
 
 QString engineName(Engine engine)
 {
     switch (engine) {
-    case Engine::Cryptsetup:
-        return PassRecoverDialog::tr("Try each guess on the drive (recommended)");
-    case Engine::John:
-        return PassRecoverDialog::tr("John the Ripper (CPU)");
     case Engine::Hashcat:
-        return PassRecoverDialog::tr("hashcat (GPU)");
+        return PassRecoverDialog::tr("Crack the header hash on the GPU — hashcat");
+    case Engine::John:
+        return PassRecoverDialog::tr("Crack the header hash — John the Ripper (CPU)");
+    case Engine::Cryptsetup:
+        return PassRecoverDialog::tr("Try each guess against the drive (any encryption)");
     }
     return QString();
 }
@@ -83,7 +89,9 @@ bool PassRecoverDialog::possible(const QString &fsType)
     Q_UNUSED(fsType)
     return false;
 #else
-    return detect(fsType) != Format::None && (rescue::runningInRescue() || ::geteuid() == 0);
+    // Any encrypted format DiskAnvil knows. Reading the drive needs root, but the run escalates
+    // itself (DiskAnvil Live's sudo, or pkexec on a PC), so a normal user can use it too.
+    return detect(fsType) != Format::None;
 #endif
 }
 
@@ -107,6 +115,7 @@ PassRecoverDialog::PassRecoverDialog(const QString &device, const QString &fsTyp
     , m_copy(new QPushButton(tr("Copy")))
     , m_start(new QPushButton(tr("Try to Recover")))
     , m_stop(new QPushButton(tr("Stop")))
+    , m_showHash(new QPushButton(tr("Show Hash…")))
     , m_unlock(new QPushButton(tr("Unlock Now")))
     , m_close(new QPushButton(tr("Close")))
 {
@@ -174,9 +183,11 @@ PassRecoverDialog::PassRecoverDialog(const QString &device, const QString &fsTyp
     m_start->setObjectName(QStringLiteral("primary"));
     m_unlock->setObjectName(QStringLiteral("primary"));
 
+    m_showHash->setToolTip(tr("Pull the drive's hash out so you can crack it on a faster machine, or with your own tools"));
     auto *buttons = new QHBoxLayout;
     buttons->addWidget(m_start);
     buttons->addWidget(m_stop);
+    buttons->addWidget(m_showHash);
     buttons->addStretch();
     buttons->addWidget(m_unlock);
     buttons->addWidget(m_close);
@@ -232,6 +243,7 @@ PassRecoverDialog::PassRecoverDialog(const QString &device, const QString &fsTyp
         m_attack->setEnabled(on);
         m_inputs->setEnabled(on);
         m_start->setEnabled(on && !m_process);
+        m_showHash->setEnabled(on && !m_process);
     };
     connect(m_own, &QCheckBox::toggled, this, gate);
 
@@ -252,6 +264,7 @@ PassRecoverDialog::PassRecoverDialog(const QString &device, const QString &fsTyp
     connect(m_copy, &QPushButton::clicked, this, [this] { QGuiApplication::clipboard()->setText(m_result->text()); });
     connect(m_start, &QPushButton::clicked, this, &PassRecoverDialog::start);
     connect(m_stop, &QPushButton::clicked, this, &PassRecoverDialog::stop);
+    connect(m_showHash, &QPushButton::clicked, this, &PassRecoverDialog::showHash);
     connect(m_unlock, &QPushButton::clicked, this, [this] {
         m_passphrase = m_result->text();
         accept();
@@ -292,7 +305,13 @@ Attack PassRecoverDialog::currentAttack() const
 void PassRecoverDialog::rebuildEngines()
 {
     m_engine->clear();
-    for (Engine e : {Engine::Cryptsetup, Engine::John, Engine::Hashcat}) {
+    // The order sets the default. For BitLocker and VeraCrypt the header hash extracts cleanly,
+    // so hash-cracking leads. For LUKS the common extractors can't handle modern ciphers and GPU
+    // cracking of Argon2 is hopeless, so trying each guess against the drive leads instead.
+    const QVector<Engine> order = m_format == Format::Luks
+        ? QVector<Engine>{Engine::Cryptsetup, Engine::Hashcat, Engine::John}
+        : QVector<Engine>{Engine::Hashcat, Engine::John, Engine::Cryptsetup};
+    for (Engine e : order) {
         if (supported(m_format, e))
             m_engine->addItem(engineName(e), int(e));
     }
@@ -322,20 +341,23 @@ void PassRecoverDialog::updateInputs()
 
     QString note;
     switch (currentEngine()) {
-    case Engine::Cryptsetup:
-        note = tr("Tries each guess straight against the drive. Works for every kind of encryption, "
-                  "but only as fast as the drive unlocks — often a guess or two a second — so keep the list short.");
+    case Engine::Hashcat:
+        note = tr("Pulls the drive's key-slot hash out of its header and cracks that on the graphics card — far faster "
+                  "than trying the drive itself, and the usual way to do this. Needs a GPU backend; if there's none, "
+                  "pick John, or the last option. Modern LUKS2 (Argon2) is built to resist this — use the last option for it.");
         break;
     case Engine::John:
-        note = tr("Reads the header's hash and cracks it on the processor, with word lists or patterns.");
+        note = tr("Pulls the drive's key-slot hash out of its header and cracks that on the processor, with word lists "
+                  "or patterns. No GPU needed. Modern LUKS2 (Argon2) resists hash cracking — use the last option for it.");
         break;
-    case Engine::Hashcat:
-        note = tr("Cracks the header's hash on the graphics card — the fastest when a GPU is available. "
-                  "If there's no GPU backend, this engine won't start; use the first option instead.");
+    case Engine::Cryptsetup:
+        note = tr("Tries each guess straight against the drive instead of cracking a hash. Works for every kind of "
+                  "encryption, LUKS2's Argon2 included, but only as fast as the drive unlocks — a guess or two a second — "
+                  "so keep the list short.");
         break;
     }
     if (attack == Attack::Mask && currentEngine() == Engine::Cryptsetup)
-        note += tr(" On this engine a pattern can only be a numeric PIN, up to 9 digits.");
+        note += tr(" Here a pattern can only be a numeric PIN, up to 9 digits.");
     m_note->setText(note);
 }
 
@@ -345,6 +367,8 @@ bool PassRecoverDialog::prepareCandidates(passrecover::Job &job)
         QFile file{QLatin1String(kWords)};
         if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
             return false;
+        // These are the person's own guesses — keep them to the owner only.
+        file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
         for (const QString &w : words) {
             file.write(w.toUtf8());
             file.write("\n");
@@ -423,6 +447,7 @@ void PassRecoverDialog::start()
     m_status->setText(tr("Trying…"));
     m_start->setEnabled(false);
     m_stop->setEnabled(true);
+    m_showHash->setEnabled(false);
     m_engine->setEnabled(false);
     m_attack->setEnabled(false);
     m_inputs->setEnabled(false);
@@ -453,6 +478,7 @@ void PassRecoverDialog::start()
         m_process = nullptr;
         m_start->setEnabled(m_own->isChecked());
         m_stop->setEnabled(false);
+        m_showHash->setEnabled(m_own->isChecked());
         m_engine->setEnabled(m_own->isChecked());
         m_attack->setEnabled(m_own->isChecked());
         m_inputs->setEnabled(m_own->isChecked());
@@ -484,10 +510,126 @@ void PassRecoverDialog::stop()
     p->deleteLater();
     m_start->setEnabled(m_own->isChecked());
     m_stop->setEnabled(false);
+    m_showHash->setEnabled(m_own->isChecked());
     m_engine->setEnabled(m_own->isChecked());
     m_attack->setEnabled(m_own->isChecked());
     m_inputs->setEnabled(m_own->isChecked());
     m_status->setText(tr("Stopped."));
+}
+
+void PassRecoverDialog::showHash()
+{
+    if (!m_own->isChecked() || m_process)
+        return;
+
+    m_resultBox->setVisible(false);
+    m_unlock->setVisible(false);
+    m_output->clear();
+    m_status->setText(tr("Reading the hash from the drive…"));
+    m_start->setEnabled(false);
+    m_showHash->setEnabled(false);
+    m_stop->setEnabled(true);
+
+    const QStringList command = asRoot(passrecover::extractScript(m_format, m_device));
+    m_process = new QProcess(this);
+    m_process->setProcessChannelMode(QProcess::MergedChannels);
+    auto all = std::make_shared<QString>();
+    connect(m_process, &QProcess::readyRead, this, [this, all] {
+        // The hash can be very large (LUKS), so collect it rather than stream it to the log.
+        *all += QString::fromLocal8Bit(m_process->readAll());
+    });
+    connect(m_process, &QProcess::finished, this, [this, all] {
+        *all += QString::fromLocal8Bit(m_process->readAll());
+        m_process->deleteLater();
+        m_process = nullptr;
+        m_start->setEnabled(m_own->isChecked());
+        m_showHash->setEnabled(m_own->isChecked());
+        m_stop->setEnabled(false);
+
+        const QString hash = passrecover::extractedHash(*all);
+        if (!hash.isEmpty()) {
+            m_status->setText(tr("Pulled out the hash. You can copy or save it to crack elsewhere."));
+            presentHash(hash);
+            return;
+        }
+
+        // No hash came out. Explain why in a dialog the person can't miss, not a quiet status line.
+        // The usual reason for LUKS is a modern LUKS2 drive, whose Argon2 header has no hash the
+        // installed tools can crack — so there's nothing to export, and the drive engine is the way.
+        QString why;
+        if (all->contains(QLatin1String(kError))) {
+            const int at = all->indexOf(QLatin1String(kError));
+            why = all->mid(at + int(qstrlen(kError))).section(QLatin1Char('\n'), 0, 0).trimmed();
+        }
+        m_status->setText(redText(tr("No hash to show for this drive.")));
+
+        QString body = tr("DiskAnvil couldn't pull a crackable hash out of this drive.");
+        if (m_format == Format::Luks)
+            body += tr("\n\nThat almost always means it's a modern LUKS2 drive. LUKS2 protects the key with "
+                       "Argon2, which has no hash that hashcat or John can crack — so there is nothing to export. "
+                       "This isn't a failure of DiskAnvil; it's how LUKS2 is built.\n\nUse the "
+                       "“Try each guess against the drive” engine instead — it works on LUKS2.");
+        else
+            body += tr("\n\nThe installed extractor may be too old for this drive's encryption. "
+                       "Try the “against the drive” engine instead.");
+        if (!why.isEmpty())
+            body += tr("\n\nTool said: %1").arg(why);
+        QMessageBox::information(this, tr("No Hash to Show"), body);
+    });
+    m_process->start(command.first(), command.mid(1));
+}
+
+void PassRecoverDialog::presentHash(const QString &hash)
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Drive Hash"));
+    auto *layout = new QVBoxLayout(&dlg);
+
+    auto *info = new QLabel(tr("<b>This is %1's key-slot hash.</b> It's enough to try passphrases offline, so keep it to "
+                              "yourself. Crack it on a faster machine or with your own tools: %2")
+                               .arg(formatName(m_format), crackingHint(m_format).toHtmlEscaped()));
+    info->setWordWrap(true);
+    layout->addWidget(info);
+
+    auto *edit = new QPlainTextEdit;
+    edit->setReadOnly(true);
+    edit->setPlainText(hash);
+    edit->setLineWrapMode(QPlainTextEdit::NoWrap);
+    edit->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    layout->addWidget(edit, 1);
+
+    auto *row = new QHBoxLayout;
+    auto *copy = new QPushButton(tr("Copy"));
+    auto *save = new QPushButton(tr("Save to File…"));
+    auto *close = new QPushButton(tr("Close"));
+    row->addWidget(copy);
+    row->addWidget(save);
+    row->addStretch();
+    row->addWidget(close);
+    layout->addLayout(row);
+
+    connect(copy, &QPushButton::clicked, &dlg, [this, hash] {
+        QGuiApplication::clipboard()->setText(hash);
+        m_status->setText(tr("Hash copied to the clipboard."));
+    });
+    connect(save, &QPushButton::clicked, &dlg, [this, hash, &dlg] {
+        const QString path = QFileDialog::getSaveFileName(&dlg, tr("Save the Hash"),
+                                                          QDir::homePath() + QStringLiteral("/drive.hash"));
+        if (path.isEmpty())
+            return;
+        QFile file(path);
+        if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            file.write(hash.toUtf8());
+            file.write("\n");
+            m_status->setText(tr("Hash saved to %1.").arg(path));
+        } else {
+            m_status->setText(redText(tr("Couldn't save the hash there.")));
+        }
+    });
+    connect(close, &QPushButton::clicked, &dlg, &QDialog::accept);
+
+    dlg.resize(640, 380);
+    dlg.exec();
 }
 
 void PassRecoverDialog::onFound(const QString &pass)

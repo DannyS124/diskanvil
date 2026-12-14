@@ -36,6 +36,10 @@ inline constexpr char kNone[] = "DISKANVIL-REC-NONE";
 inline constexpr char kError[] = "DISKANVIL-REC-ERROR"; // followed by a message
 inline constexpr char kDone[] = "DISKANVIL-REC-DONE";
 
+// Markers around the extracted hash when it's pulled out to show.
+inline constexpr char kHashBegin[] = "DISKANVIL-REC-HASH-BEGIN";
+inline constexpr char kHashEnd[] = "DISKANVIL-REC-HASH-END";
+
 // Scratch files, all under /tmp, all removed and remade each run.
 inline constexpr char kWords[] = "/tmp/diskanvil-rec.words";
 inline constexpr char kHash[] = "/tmp/diskanvil-rec.hash";
@@ -74,5 +78,14 @@ QString script(const Job &job);
 
 // The passphrase from a finished run's output, or empty if it wasn't found.
 QString foundPassphrase(const QString &output);
+
+// A script (run as root) that only pulls the drive's header hash out and prints it between
+// kHashBegin/kHashEnd, so the person can take it to their own cracking tools. Uses the same
+// extractors as the crack itself (luks2john / bitlocker2john / veracrypt2john).
+QString extractScript(Format format, const QString &device);
+// The hash text between the markers in a finished extract run, or empty.
+QString extractedHash(const QString &output);
+// One line naming what to crack the extracted hash with elsewhere (hashcat mode, John format).
+QString crackingHint(Format format);
 
 } // namespace passrecover

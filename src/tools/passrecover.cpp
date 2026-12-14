@@ -3,6 +3,8 @@
 
 #include "passrecover.h"
 
+#include <QCoreApplication>
+#include <QFile>
 #include <QSet>
 
 namespace passrecover {
@@ -182,6 +184,21 @@ QStringList variants(const QStringList &seeds, int cap)
 
 QStringList commonList()
 {
+    // The bundled list (data/wordlists/common-passwords.txt), built into the program as a
+    // resource. Comment and blank lines are skipped. If it isn't there, the short list below
+    // still gives a quick pass.
+    QFile file(QStringLiteral(":/data/wordlists/common-passwords.txt"));
+    if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QStringList words;
+        while (!file.atEnd()) {
+            const QString line = QString::fromUtf8(file.readLine()).trimmed();
+            if (!line.isEmpty() && !line.startsWith(QLatin1Char('#')))
+                words << line;
+        }
+        if (!words.isEmpty())
+            return words;
+    }
+
     return {QStringLiteral("password"),    QStringLiteral("Password1"),  QStringLiteral("123456"),
             QStringLiteral("12345678"),     QStringLiteral("123456789"),  QStringLiteral("1234567890"),
             QStringLiteral("qwerty"),       QStringLiteral("qwerty123"),  QStringLiteral("letmein"),
@@ -239,6 +256,10 @@ QString script(const Job &job)
     QStringList s;
     s << QStringLiteral("set +e");
     s << QStringLiteral("export LC_ALL=C");
+    // These scratch files hold key material; keep them private and remove them on any exit so
+    // nothing root-owned and readable is left behind in /tmp.
+    s << QStringLiteral("umask 077");
+    s << QStringLiteral("trap 'rm -f %1 %2' EXIT").arg(QLatin1String(kHash), QLatin1String(kPot));
     s << QStringLiteral("rm -f %1 %2").arg(hash, pot); // never trust a leftover from before
     s << QStringLiteral("echo %1").arg(QLatin1String(kStart));
 
@@ -266,13 +287,17 @@ QString script(const Job &job)
     // John and hashcat both crack a hash pulled out of the header. LUKS on hashcat is the one
     // case that needs no extractor: hashcat reads the device itself.
     const bool hashcatReadsDevice = job.engine == Engine::Hashcat && job.format == Format::Luks;
+    // find_tool is needed to locate john/hashcat even when no extractor runs, so define it first.
+    s << findToolFn();
     if (!hashcatReadsDevice) {
-        s << findToolFn();
         const QString tool = extractorName(job.format);
         s << QStringLiteral("EX=$(find_tool %1) || { echo '%2 %1 is not installed'; echo %3; exit 1; }")
                  .arg(q(tool), QLatin1String(kError), QLatin1String(kDone));
-        s << QStringLiteral("\"$EX\" %1 > %2 2>/dev/null").arg(dev, hash);
-        s << QStringLiteral("[ -s %1 ] || { echo '%2 the header could not be read'; echo %3; exit 1; }")
+        // Keep what the extractor says: the installed one may be too old for the drive's cipher.
+        s << QStringLiteral("ERR=$(\"$EX\" %1 2>&1 >%2)").arg(dev, hash);
+        s << QStringLiteral("[ -s %1 ] || { echo \"%2 couldn't get a crackable hash from this drive ($ERR). Its "
+                            "encryption may be too new for the installed tools; try 'against the drive' instead.\"; "
+                            "echo %3; exit 1; }")
                  .arg(hash, QLatin1String(kError), QLatin1String(kDone));
     }
 
@@ -287,7 +312,9 @@ QString script(const Job &job)
         run += QStringLiteral(" %1").arg(hash);
         s << run;
         // --show reprints the cracked entries as login:password; the password is the 2nd field.
-        s << QStringLiteral("PASS=$(\"$JOHN\" --pot=%1 --show %2 2>/dev/null | grep -v 'password hash' "
+        // Only read it when the potfile actually has a crack, so a failed run can't be misread.
+        s << QStringLiteral("PASS=");
+        s << QStringLiteral("[ -s %1 ] && PASS=$(\"$JOHN\" --pot=%1 --show %2 2>/dev/null | grep -v 'password hash' "
                             "| grep ':' | head -n1 | cut -d: -f2-)")
                  .arg(pot, hash);
     } else { // hashcat
@@ -301,8 +328,18 @@ QString script(const Job &job)
         else
             run += QStringLiteral(" -a 0 %1 %2").arg(target, words);
         s << run;
-        s << QStringLiteral("PASS=$(\"$HC\" -m %1 --potfile-path=%2 --show %3 2>/dev/null | head -n1 | cut -d: -f2-)")
+        s << QStringLiteral("rc=$?");
+        // hashcat writes the potfile only on a genuine crack, so read the result from there — never
+        // from --show's stdout, which also prints diagnostics that must not be mistaken for a match.
+        s << QStringLiteral("PASS=");
+        s << QStringLiteral("[ -s %2 ] && PASS=$(\"$HC\" -m %1 --potfile-path=%2 --show %3 2>/dev/null | head -n1 | cut -d: -f2-)")
                  .arg(QString::number(mode), pot, target);
+        // An exit that is neither 'cracked' (0) nor 'exhausted' (1) is a real failure — most often
+        // LUKS2, which hashcat can't read. Report that honestly instead of inventing a passphrase.
+        s << QStringLiteral("if [ -z \"$PASS\" ] && [ \"$rc\" -ne 0 ] && [ \"$rc\" -ne 1 ]; then "
+                            "echo \"%1 hashcat couldn't read this drive (most likely LUKS2, which hashcat can't crack). "
+                            "Use the 'against the drive' engine instead.\"; echo %2; exit 1; fi")
+                 .arg(QLatin1String(kError), QLatin1String(kDone));
     }
 
     s << QStringLiteral("if [ -n \"$PASS\" ]; then printf '%1 %s\\n' \"$PASS\"; else echo %2; fi")
@@ -318,6 +355,62 @@ QString foundPassphrase(const QString &output)
     for (const QString &line : lines) {
         if (line.startsWith(marker))
             return line.mid(marker.size());
+    }
+    return QString();
+}
+
+QString extractScript(Format format, const QString &device)
+{
+    const QString dev = q(device);
+    const QString hash = q(QLatin1String(kHash));
+    const QString tool = extractorName(format);
+
+    QStringList s;
+    s << QStringLiteral("set +e");
+    s << QStringLiteral("export LC_ALL=C");
+    // The hash is key material; keep it private and remove it on any exit (we print it to stdout).
+    s << QStringLiteral("umask 077");
+    s << QStringLiteral("trap 'rm -f %1' EXIT").arg(QLatin1String(kHash));
+    s << QStringLiteral("rm -f %1").arg(hash);
+    s << findToolFn();
+    s << QStringLiteral("EX=$(find_tool %1) || { echo '%2 %1 is not installed'; echo %3; exit 1; }")
+             .arg(q(tool), QLatin1String(kError), QLatin1String(kDone));
+    s << QStringLiteral("ERR=$(\"$EX\" %1 2>&1 >%2)").arg(dev, hash);
+    s << QStringLiteral("[ -s %1 ] || { echo \"%2 couldn't get a crackable hash from this drive ($ERR). Its "
+                        "encryption may be too new for the installed tools.\"; echo %3; exit 1; }")
+             .arg(hash, QLatin1String(kError), QLatin1String(kDone));
+    s << QStringLiteral("echo %1").arg(QLatin1String(kHashBegin));
+    s << QStringLiteral("cat %1").arg(hash);
+    s << QStringLiteral("echo %1").arg(QLatin1String(kHashEnd));
+    s << QStringLiteral("echo %1").arg(QLatin1String(kDone));
+    return s.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+QString extractedHash(const QString &output)
+{
+    const int begin = output.indexOf(QLatin1String(kHashBegin));
+    const int end = output.indexOf(QLatin1String(kHashEnd));
+    if (begin < 0 || end < 0 || end <= begin)
+        return QString();
+    const int from = output.indexOf(QLatin1Char('\n'), begin);
+    if (from < 0 || from > end)
+        return QString();
+    return output.mid(from + 1, end - from - 1).trimmed();
+}
+
+QString crackingHint(Format format)
+{
+    switch (format) {
+    case Format::Luks:
+        return QCoreApplication::translate(
+            "passrecover", "Crack it with hashcat mode 14600, or John the Ripper. Only LUKS1 with an older cipher extracts this way.");
+    case Format::BitLocker:
+        return QCoreApplication::translate("passrecover", "Crack it with hashcat mode 22100, or John the Ripper.");
+    case Format::VeraCrypt:
+        return QCoreApplication::translate(
+            "passrecover", "Crack it with John the Ripper, or hashcat's VeraCrypt modes (13711–13783, by cipher and hash).");
+    case Format::None:
+        break;
     }
     return QString();
 }

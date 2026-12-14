@@ -1004,6 +1004,8 @@ int main(int argc, char *argv[])
         passrecoverTests(); // pure logic: no root, no devices
     } else if (args.contains(QStringLiteral("--components"))) {
         componentsTests(); // pure logic: no root, no devices
+    } else if (args.contains(QStringLiteral("--recover-live"))) {
+        recoverLiveTests(); // real scripts against a real LUKS file; no root needed
 
     } else if (args.contains(QStringLiteral("--fat32"))) {
         fat32Tests();

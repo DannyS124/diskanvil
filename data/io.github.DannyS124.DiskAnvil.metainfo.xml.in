@@ -59,6 +59,15 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.5.5" date="2026-12-14">
+      <description>
+        <p>Recover a Forgotten Passphrase: for someone shut out of their own encrypted drive (LUKS, VeraCrypt or
+        BitLocker), it tries candidate passphrases — guesses you half-remember, a word list, or a pattern — with
+        cryptsetup, John the Ripper or hashcat. The drive is only read, and nothing leaves the computer.</p>
+        <p>Optional Components: one place to install just the extra programs you want (for recovery, trying to start
+        a drive, and more) through your system's package manager.</p>
+      </description>
+    </release>
     <release version="0.5.4" date="2026-12-10">
       <description>
         <p>DiskAnvil builds with OpenSSL 4, which Arch has now.</p>

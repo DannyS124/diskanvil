@@ -74,6 +74,18 @@ void commandTests()
            QStringLiteral("components: zypper install is non-interactive"));
     report(installCommand({}, Manager::Pacman).isEmpty(), QStringLiteral("components: no packages means no command"));
     report(installCommand(pkgs, Manager::None).isEmpty(), QStringLiteral("components: no manager means no command"));
+
+    // Remove never cascades, so the system can't be broken by removing a shared package.
+    report(removeCommand(pkgs, Manager::Pacman)
+               == (QStringList{QStringLiteral("pacman"), QStringLiteral("-R"), QStringLiteral("--noconfirm")} + pkgs),
+           QStringLiteral("components: pacman remove is a plain -R (no cascade)"));
+    report(!removeCommand(pkgs, Manager::Pacman).contains(QStringLiteral("-Rs"))
+               && !removeCommand(pkgs, Manager::Pacman).contains(QStringLiteral("-Rsc")),
+           QStringLiteral("components: pacman remove doesn't cascade dependencies"));
+    report(removeCommand(pkgs, Manager::Apt) == (QStringList{QStringLiteral("apt-get"), QStringLiteral("remove"), QStringLiteral("-y")} + pkgs),
+           QStringLiteral("components: apt remove is apt-get remove -y"));
+    report(removeCommand({}, Manager::Pacman).isEmpty() && removeCommand(pkgs, Manager::None).isEmpty(),
+           QStringLiteral("components: no packages or no manager means no remove command"));
 }
 
 void statusTests()

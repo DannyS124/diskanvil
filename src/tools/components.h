@@ -48,4 +48,8 @@ QStringList packagesFor(const Feature &feature, Manager manager);
 // root (DiskAnvil Live's sudo, or pkexec on a PC).
 QStringList installCommand(const QStringList &packages, Manager manager);
 
+// The remove command, likewise. It never cascades: if another package still needs one of these,
+// the package manager refuses rather than break the system, and says so.
+QStringList removeCommand(const QStringList &packages, Manager manager);
+
 } // namespace components

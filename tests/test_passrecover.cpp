@@ -142,6 +142,28 @@ void foundTests()
     report(foundPassphrase(none).isEmpty(), QStringLiteral("passrecover: no false find when nothing worked"));
 }
 
+void extractTests()
+{
+    const QString luks = extractScript(Format::Luks, QStringLiteral("/dev/sdz9"));
+    report(luks.contains(QLatin1String("luks2john")) && luks.contains(QLatin1String("/dev/sdz9"))
+               && luks.contains(QLatin1String(kHashBegin)) && luks.contains(QLatin1String(kHashEnd))
+               && luks.contains(QLatin1String("cat ")),
+           QStringLiteral("passrecover: the LUKS extract script runs luks2john and prints the hash"));
+    report(extractScript(Format::BitLocker, QStringLiteral("/dev/sdz9")).contains(QLatin1String("bitlocker2john")),
+           QStringLiteral("passrecover: the BitLocker extract script uses bitlocker2john"));
+
+    const QString out = QStringLiteral("noise\nDISKANVIL-REC-HASH-BEGIN\n$luks$1$sha256$aes$xts-plain64$...\n"
+                                       "DISKANVIL-REC-HASH-END\nDISKANVIL-REC-DONE\n");
+    report(extractedHash(out) == QStringLiteral("$luks$1$sha256$aes$xts-plain64$..."),
+           QStringLiteral("passrecover: the hash is read from between the markers"));
+    report(extractedHash(QStringLiteral("DISKANVIL-REC-ERROR nope\n")).isEmpty(),
+           QStringLiteral("passrecover: no hash when extraction failed"));
+
+    report(crackingHint(Format::Luks).contains(QLatin1String("14600")), QStringLiteral("passrecover: LUKS hint names hashcat 14600"));
+    report(crackingHint(Format::BitLocker).contains(QLatin1String("22100")), QStringLiteral("passrecover: BitLocker hint names hashcat 22100"));
+    report(!crackingHint(Format::VeraCrypt).isEmpty(), QStringLiteral("passrecover: VeraCrypt has a cracking hint"));
+}
+
 } // namespace
 
 void passrecoverTests()
@@ -152,4 +174,5 @@ void passrecoverTests()
     digitMaskTests();
     scriptTests();
     foundTests();
+    extractTests();
 }

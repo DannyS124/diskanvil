@@ -173,4 +173,24 @@ QStringList installCommand(const QStringList &packages, Manager manager)
     return {};
 }
 
+QStringList removeCommand(const QStringList &packages, Manager manager)
+{
+    if (packages.isEmpty())
+        return {};
+    switch (manager) {
+    case Manager::Pacman:
+        // Plain -R: pacman refuses if anything still needs the package, rather than cascade.
+        return QStringList{QStringLiteral("pacman"), QStringLiteral("-R"), QStringLiteral("--noconfirm")} + packages;
+    case Manager::Apt:
+        return QStringList{QStringLiteral("apt-get"), QStringLiteral("remove"), QStringLiteral("-y")} + packages;
+    case Manager::Dnf:
+        return QStringList{QStringLiteral("dnf"), QStringLiteral("remove"), QStringLiteral("-y")} + packages;
+    case Manager::Zypper:
+        return QStringList{QStringLiteral("zypper"), QStringLiteral("--non-interactive"), QStringLiteral("remove")} + packages;
+    case Manager::None:
+        break;
+    }
+    return {};
+}
+
 } // namespace components

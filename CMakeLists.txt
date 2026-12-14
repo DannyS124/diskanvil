@@ -3,7 +3,7 @@
 
 cmake_minimum_required(VERSION 3.21)
 project(diskanvil
-    VERSION 0.5.4
+    VERSION 0.5.5
     DESCRIPTION "Disk manager for Linux in the style of Windows Disk Management"
     HOMEPAGE_URL "https://github.com/DannyS124/diskanvil"
     LANGUAGES CXX)
@@ -320,7 +320,7 @@ target_compile_options(diskanvil-ui PRIVATE -Wall -Wextra)
 
 # Help page, icon and license text, built into each program that shows them.
 function(diskanvil_add_data target)
-    qt_add_resources(${target} "${target}_data" PREFIX "/" FILES data/help.html data/${APP_ID}.svg LICENSE)
+    qt_add_resources(${target} "${target}_data" PREFIX "/" FILES data/help.html data/${APP_ID}.svg LICENSE data/wordlists/common-passwords.txt)
     qt_add_resources(${target} "${target}_themes" PREFIX "/themes" BASE data/themes
         FILES data/themes/classic.json data/themes/deadshadow.json data/themes/diskanvil-live.json data/themes/high-contrast.json)
     # Place names and a world map, for where photos were taken (data/places/ATTRIBUTION.txt).
@@ -405,7 +405,7 @@ if(DISKANVIL_SELFTEST)
         tests/test_gpt.cpp tests/test_copy.cpp tests/test_blockmap.cpp
         tests/test_usage.cpp tests/test_backup.cpp
         tests/test_rescue.cpp tests/test_clone.cpp tests/test_system.cpp
-        tests/test_catalog.cpp tests/test_fuzz.cpp tests/test_health.cpp tests/test_jobs.cpp tests/test_recover.cpp tests/test_rescueusb.cpp tests/test_stickcheck.cpp tests/test_images.cpp tests/test_isomode.cpp tests/test_windows.cpp tests/test_lostfiles.cpp tests/test_viruses.cpp tests/test_registry.cpp tests/test_startup.cpp tests/test_boot.cpp tests/test_newids.cpp tests/testsign.cpp tests/testsign.h tests/test_raid.cpp tests/test_lvm.cpp tests/test_passrecover.cpp tests/test_components.cpp)
+        tests/test_catalog.cpp tests/test_fuzz.cpp tests/test_health.cpp tests/test_jobs.cpp tests/test_recover.cpp tests/test_rescueusb.cpp tests/test_stickcheck.cpp tests/test_images.cpp tests/test_isomode.cpp tests/test_windows.cpp tests/test_lostfiles.cpp tests/test_viruses.cpp tests/test_registry.cpp tests/test_startup.cpp tests/test_boot.cpp tests/test_newids.cpp tests/testsign.cpp tests/testsign.h tests/test_raid.cpp tests/test_lvm.cpp tests/test_passrecover.cpp tests/test_components.cpp tests/test_recoverlive.cpp)
     diskanvil_add_data(diskanvil-selftest)
     target_link_libraries(diskanvil-selftest PRIVATE diskanvil-ui OpenSSL::Crypto)
     target_compile_definitions(diskanvil-selftest PRIVATE SOURCE_DIR="${CMAKE_SOURCE_DIR}")

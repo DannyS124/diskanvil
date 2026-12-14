@@ -11,6 +11,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -26,6 +27,7 @@ using namespace components;
 namespace {
 
 constexpr int kFeatureRole = Qt::UserRole + 1;
+constexpr int kWasInstalledRole = Qt::UserRole + 2;
 
 QStringList asRoot(const QStringList &command)
 {
@@ -59,7 +61,7 @@ ComponentsDialog::ComponentsDialog(QWidget *parent)
     , m_list(new QTreeWidget)
     , m_output(new QPlainTextEdit)
     , m_status(new QLabel)
-    , m_install(new QPushButton(tr("Install Selected")))
+    , m_apply(new QPushButton(tr("Apply Changes")))
     , m_close(new QPushButton(tr("Close")))
 {
     setWindowTitle(tr("Optional Components"));
@@ -85,12 +87,12 @@ ComponentsDialog::ComponentsDialog(QWidget *parent)
         m_header->setText(tr("These features each need another program. DiskAnvil couldn't find a package manager it knows "
                              "(pacman, apt, dnf or zypper), so install the ones you want yourself — the program names are listed."));
     else
-        m_header->setText(tr("These features each need another program. Tick the ones you want and DiskAnvil will install them "
-                             "with %1. The ones already installed are ticked and greyed out.")
+        m_header->setText(tr("These features each need another program. Tick what you want and untick what you don't, then "
+                             "Apply Changes — DiskAnvil installs or removes them with %1. A tick means installed.")
                               .arg(managerName(m_manager)));
 
     auto *buttons = new QHBoxLayout;
-    buttons->addWidget(m_install);
+    buttons->addWidget(m_apply);
     buttons->addStretch();
     buttons->addWidget(m_close);
 
@@ -104,9 +106,9 @@ ComponentsDialog::ComponentsDialog(QWidget *parent)
 
     connect(m_list, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *, int column) {
         if (column == 0)
-            updateInstallButton();
+            updateApplyButton();
     });
-    connect(m_install, &QPushButton::clicked, this, &ComponentsDialog::install);
+    connect(m_apply, &QPushButton::clicked, this, &ComponentsDialog::apply);
     connect(m_close, &QPushButton::clicked, this, &ComponentsDialog::reject);
 
     fill();
@@ -129,6 +131,7 @@ void ComponentsDialog::reject()
 
 void ComponentsDialog::fill()
 {
+    const QSignalBlocker block(m_list); // setCheckState would fire itemChanged
     m_list->clear();
     for (int i = 0; i < m_features.size(); ++i) {
         const Feature &f = m_features.at(i);
@@ -140,74 +143,119 @@ void ComponentsDialog::fill()
 
         const bool have = installed(f);
         const QStringList packages = packagesFor(f, m_manager);
+        item->setData(0, kWasInstalledRole, have);
 
-        if (have) {
-            item->setText(1, tr("Installed"));
-            item->setFlags(Qt::ItemIsEnabled);
-            item->setCheckState(0, Qt::Checked);
-        } else if (!packages.isEmpty()) {
-            item->setText(1, tr("Not installed"));
+        if (!packages.isEmpty()) {
+            // Checkable both ways: a tick means "installed". Untick an installed one to remove it.
+            item->setText(1, have ? tr("Installed") : tr("Not installed"));
             item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
-            item->setCheckState(0, Qt::Unchecked);
+            item->setCheckState(0, have ? Qt::Checked : Qt::Unchecked);
         } else {
-            // No package name for this manager (or no manager): show what to get by hand.
-            item->setText(1, tr("Install by hand"));
+            // No package name for this manager (or no manager): it can't be changed from here.
+            item->setText(1, have ? tr("Installed") : tr("Install by hand"));
             item->setFlags(Qt::ItemIsEnabled);
         }
         item->setText(2, (packages.isEmpty() ? f.tools : packages).join(QStringLiteral(", ")));
     }
-    updateInstallButton();
+    updateApplyButton();
 }
 
 void ComponentsDialog::refreshStatuses()
 {
+    const QSignalBlocker block(m_list);
     for (int row = 0; row < m_list->topLevelItemCount(); ++row) {
         QTreeWidgetItem *item = m_list->topLevelItem(row);
         const Feature &f = m_features.at(item->data(0, kFeatureRole).toInt());
-        if (installed(f)) {
-            item->setText(1, tr("Installed"));
-            item->setFlags(Qt::ItemIsEnabled);
-            item->setCheckState(0, Qt::Checked);
+        const bool have = installed(f);
+        item->setData(0, kWasInstalledRole, have);
+        if (item->flags() & Qt::ItemIsUserCheckable) {
+            item->setText(1, have ? tr("Installed") : tr("Not installed"));
+            item->setCheckState(0, have ? Qt::Checked : Qt::Unchecked);
+        } else {
+            item->setText(1, have ? tr("Installed") : tr("Install by hand"));
         }
     }
-    updateInstallButton();
+    updateApplyButton();
 }
 
-void ComponentsDialog::updateInstallButton()
+void ComponentsDialog::updateApplyButton()
 {
-    int toInstall = 0;
+    int changes = 0;
     for (int row = 0; row < m_list->topLevelItemCount(); ++row) {
         QTreeWidgetItem *item = m_list->topLevelItem(row);
-        if ((item->flags() & Qt::ItemIsUserCheckable) && item->checkState(0) == Qt::Checked)
-            ++toInstall;
+        if (!(item->flags() & Qt::ItemIsUserCheckable))
+            continue;
+        const bool want = item->checkState(0) == Qt::Checked;
+        const bool have = item->data(0, kWasInstalledRole).toBool();
+        if (want != have)
+            ++changes;
     }
-    m_install->setVisible(m_manager != Manager::None);
-    m_install->setEnabled(toInstall > 0 && !m_process);
+    m_apply->setVisible(m_manager != Manager::None);
+    m_apply->setEnabled(changes > 0 && !m_process);
 }
 
-void ComponentsDialog::install()
+void ComponentsDialog::apply()
 {
-    QStringList packages;
+    // Work out what the ticks ask for against what's there now.
+    QStringList toInstall, toRemove;
     for (int row = 0; row < m_list->topLevelItemCount(); ++row) {
         QTreeWidgetItem *item = m_list->topLevelItem(row);
-        if (!(item->flags() & Qt::ItemIsUserCheckable) || item->checkState(0) != Qt::Checked)
+        if (!(item->flags() & Qt::ItemIsUserCheckable))
+            continue;
+        const bool want = item->checkState(0) == Qt::Checked;
+        const bool have = item->data(0, kWasInstalledRole).toBool();
+        if (want == have)
             continue;
         const Feature &f = m_features.at(item->data(0, kFeatureRole).toInt());
+        QStringList &bucket = want ? toInstall : toRemove;
         for (const QString &p : packagesFor(f, m_manager))
-            if (!packages.contains(p))
-                packages << p;
+            if (!bucket.contains(p))
+                bucket << p;
     }
-    const QStringList command = installCommand(packages, m_manager);
-    if (command.isEmpty())
+    const QStringList installCmd = installCommand(toInstall, m_manager);
+    const QStringList removeCmd = removeCommand(toRemove, m_manager);
+    if (installCmd.isEmpty() && removeCmd.isEmpty())
         return;
+
+    if (!toRemove.isEmpty()) {
+        const auto answer = QMessageBox::question(
+            this, windowTitle(),
+            tr("Remove these packages? Other programs might use them too; if so, %1 will refuse rather than break anything.\n\n%2")
+                .arg(managerName(m_manager), toRemove.join(QStringLiteral(", "))));
+        if (answer != QMessageBox::Yes)
+            return;
+    }
+
+    // Both steps in one root run, so there's at most one password prompt. ';' not '&&' so a
+    // refused removal doesn't cancel a wanted install (and the other way round).
+    QStringList steps;
+    auto quoteJoin = [](const QStringList &argv) {
+        QStringList out;
+        for (const QString &a : argv) {
+            QString q = a;
+            q.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+            out << QLatin1Char('\'') + q + QLatin1Char('\'');
+        }
+        return out.join(QLatin1Char(' '));
+    };
+    if (!installCmd.isEmpty())
+        steps << quoteJoin(installCmd);
+    if (!removeCmd.isEmpty())
+        steps << quoteJoin(removeCmd);
+    const QString script = steps.join(QStringLiteral("\n"));
 
     m_output->setVisible(true);
     m_output->clear();
-    m_status->setText(tr("Installing: %1").arg(packages.join(QStringLiteral(", "))));
-    m_install->setEnabled(false);
+    QStringList summary;
+    if (!toInstall.isEmpty())
+        summary << tr("installing %1").arg(toInstall.join(QStringLiteral(", ")));
+    if (!toRemove.isEmpty())
+        summary << tr("removing %1").arg(toRemove.join(QStringLiteral(", ")));
+    m_status->setText(summary.join(QStringLiteral("; ")));
+    m_apply->setEnabled(false);
     m_list->setEnabled(false);
 
-    const QStringList full = asRoot(command);
+    const QStringList full = asRoot({QStringLiteral("sh"), QStringLiteral("-c"), script});
     m_process = new QProcess(this);
     m_process->setProcessChannelMode(QProcess::MergedChannels);
     connect(m_process, &QProcess::readyRead, this, [this] {
@@ -219,12 +267,11 @@ void ComponentsDialog::install()
         m_process->deleteLater();
         m_process = nullptr;
         m_list->setEnabled(true);
-        qCInfo(lcOps) << "Optional Components: install finished, ok =" << ok;
-        if (ok)
-            m_status->setText(tr("Done. The features you installed are ready to use."));
-        else
-            m_status->setText(redText(tr("The install didn't finish. What the package manager said is above.")));
+        qCInfo(lcOps) << "Optional Components: apply finished, ok =" << ok;
+        // What's really there now is the truth, whatever the package manager's exit code was.
         refreshStatuses();
+        m_status->setText(ok ? tr("Done.")
+                             : redText(tr("Not everything went through — what the package manager said is above.")));
     });
     m_process->start(full.first(), full.mid(1));
     if (!m_process->waitForStarted(5000)) {
@@ -232,6 +279,6 @@ void ComponentsDialog::install()
         m_process->deleteLater();
         m_process = nullptr;
         m_list->setEnabled(true);
-        updateInstallButton();
+        updateApplyButton();
     }
 }
