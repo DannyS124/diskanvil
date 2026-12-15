@@ -44,7 +44,7 @@ v="${2:-}"
 [[ -n "$v" ]] || die "usage: release.sh --stage|--publish|--pull|--aur <version>"
 stage="$root/packaging/staging/$v"
 rescue_iso="diskanvil-live-$v.iso"
-win_msi="DiskAnvil-$v.msi"
+win_exe="diskanvilsetup-$v.exe"
 win_zip="DiskAnvil-$v-windows.zip"
 tarball="diskanvil-$v.tar.gz"
 pkg="diskanvil-$v-1-$(uname -m).pkg.tar.zst"
@@ -183,8 +183,8 @@ case "$cmd" in
         echo "==> building the Windows version $v"
         win_work=$(realpath -m "${DISKANVIL_WINDOWS_WORK:-$HOME/.cache/diskanvil-windows}")
         packaging/windows/build.sh "$win_work" >"$logs/windows.log" 2>&1 || { tail -20 "$logs/windows.log"; die "the Windows version didn't build (full log: $logs/windows.log)"; }
-        cp "$win_work/$win_msi" "$win_work/$win_zip" "$stage/"
-        (cd "$stage" && sha256sum "$win_msi" "$win_zip" > SHA256SUMS-windows)
+        cp "$win_work/$win_exe" "$win_work/$win_zip" "$stage/"
+        (cd "$stage" && sha256sum "$win_exe" "$win_zip" > SHA256SUMS-windows)
     else
         echo "==> no MinGW-w64 or msitools here, so no Windows version this time"
     fi
@@ -215,9 +215,9 @@ Image), and its previews of a PDF, a document, a song and a film. Scan for Virus
 EICAR test file on it (harmless, from eicar.org) and on your own drives. Give New IDs on a stick you
 cloned. A SATA drive's settings and self-test history in Disk Health and Properties.
 EOF
-    if [[ -f "$stage/$win_msi" ]]; then
+    if [[ -f "$stage/$win_exe" ]]; then
         cat <<EOF
-Windows, on a PC or in a VM: install packaging/staging/$v/$win_msi. It isn't signed, so SmartScreen
+Windows, on a PC or in a VM: install packaging/staging/$v/$win_exe. It isn't signed, so SmartScreen
 warns (More info > Run anyway) and the admin prompt says the publisher is unknown. The zip next to it
 runs without installing.
 EOF
@@ -238,8 +238,8 @@ EOF
     cmp -s "$tmp/$tarball" "$stage/$tarball" || die "the staged file doesn't match tag v$v, run --stage $v again"
     hash=$(cut -d' ' -f1 "$stage/SHA256SUMS")
     windows=()
-    if [[ -f "$stage/$win_msi" ]]; then
-        windows=("$stage/$win_msi" "$stage/$win_zip" "$stage/SHA256SUMS-windows")
+    if [[ -f "$stage/$win_exe" ]]; then
+        windows=("$stage/$win_exe" "$stage/$win_zip" "$stage/SHA256SUMS-windows")
     fi
     notes=$(awk -v h="## $v" '$0 == h {on=1; next} /^## / {on=0} on' CHANGELOG.md)
 

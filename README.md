@@ -45,7 +45,7 @@ Everything is on the [Releases page](https://github.com/DannyS124/diskanvil/rele
 |---|---|---|
 | Arch | the PKGBUILD in this repository | see [Arch](#arch) below |
 | Other Linux | `DiskAnvil-x86_64.AppImage` or `DiskAnvil-x86_64.flatpak` | a .deb can be built too, see [Other distros](#other-distros) |
-| Windows 10 and 11 | `DiskAnvil-<version>.msi` | or the .zip, which runs without installing. See [Windows](#windows) |
+| Windows 10 and 11 | `diskanvilsetup-<version>.exe` | or the .zip, which runs without installing. See [Windows](#windows) |
 | A PC that won't start | `diskanvil-live-<version>.iso` | the rescue stick, see [DiskAnvil Live](#diskanvil-live) |
 
 ## What it does
@@ -56,6 +56,8 @@ Everything is on the [Releases page](https://github.com/DannyS124/diskanvil/rele
 - <img src="docs/icons/resize.svg" width="22" height="22" align="top" alt="">&nbsp; **Partitions**: create, delete, resize and rename them, set their type and flags, make new GPT or MBR tables
 - <img src="docs/icons/mount.svg" width="22" height="22" align="top" alt="">&nbsp; **Mount, unmount and safely remove**, or have a drive mount every time the PC starts
 - <img src="docs/icons/lock.svg" width="22" height="22" align="top" alt="">&nbsp; **Encryption**: unlock and lock LUKS, BitLocker and VeraCrypt (PIM, keyfiles, hidden and system volumes), change a LUKS passphrase or BitLocker password, and keep a backup of a LUKS header in case it gets damaged
+- <img src="docs/icons/lock.svg" width="22" height="22" align="top" alt="">&nbsp; **Recover a forgotten passphrase** for a drive that's yours: try the passwords you half-remember (and near-misses of each), a word list, or a pattern, against LUKS, BitLocker or VeraCrypt. The drive is only read and nothing leaves the computer — it finds a weak or half-remembered passphrase, not a strong one. Works on Windows, Linux and DiskAnvil Live
+- <img src="docs/icons/lock.svg" width="22" height="22" align="top" alt="">&nbsp; **Remove encryption** from a drive of yours while keeping your files: LUKS on Linux, BitLocker on Windows
 - <img src="docs/icons/disc.svg" width="22" height="22" align="top" alt="">&nbsp; **Disk images**: open .iso and .img files like a drive
 - <img src="docs/icons/raid.svg" width="22" height="22" align="top" alt="">&nbsp; **NAS drives, RAID, LVM and Windows dynamic disks**: shown with their status, and opened read-only so their files can be copied off
 - <img src="docs/icons/format.svg" width="22" height="22" align="top" alt="">&nbsp; **Format as an SD Card**, using the SD Association's own layout for the card's size, which cameras expect
@@ -152,6 +154,14 @@ back with their real names and folders, whatever kind they are.
 <td width="50%"><img src="docs/shots/write-speed.png" alt="Write Speed Over Time on a 2 GB drive"><br><sub><b>Write Speed Over Time</b>: the speed drawn as it writes</sub></td>
 <td width="50%"><img src="docs/shots/hardware-check.png" alt="Hardware Check showing the PC's parts"><br><sub><b>Hardware Check</b>: the PC's parts, heat under load, battery, keys, screen and camera</sub></td>
 </tr>
+<tr>
+<td width="50%"><img src="docs/shots/recover-passphrase.png" alt="Recover a Forgotten Passphrase, with the ways to try listed"><br><sub><b>Recover a Forgotten Passphrase</b>: for a drive that's yours — guesses you half-remember, a word list, or a pattern, and the drive is only read</sub></td>
+<td width="50%"><img src="docs/shots/remove-encryption.png" alt="Remove Encryption, with the backup confirmation"><br><sub><b>Remove Encryption</b>: turn a drive of yours back into a plain one, keeping your files</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/shots/optional-components.png" alt="Optional Components, a list of features and whether their program is installed"><br><sub><b>Optional Components</b>: install just the extra programs a feature needs, through your package manager</sub></td>
+<td width="50%"></td>
+</tr>
 </table>
 
 <sub>Taken on DiskAnvil Live in a virtual machine, which is why the drives and the PC show as QEMU's.</sub>
@@ -200,8 +210,8 @@ the ones it can use (Arch names):
 ### Windows
 DiskAnvil runs on 64-bit Windows 10 and 11 (I test it on 11). Each release has two downloads:
 
-- `DiskAnvil-<version>.msi` installs it like any other program, with a Start menu entry and an optional desktop
-  shortcut. Settings → Apps removes it, and a newer .msi replaces an older one.
+- `diskanvilsetup-<version>.exe` installs it like any other program, with a Start menu entry and an optional desktop
+  shortcut. Settings → Apps removes it, and a newer setup replaces an older one.
 - `DiskAnvil-<version>-windows.zip` runs without installing: unpack it anywhere and start `diskanvil.exe`.
 
 The installer isn't signed yet, so Windows warns you: SmartScreen says "Windows protected your PC" (click More info,
@@ -285,6 +295,10 @@ so nothing on it can hide.
 **Save what's left on a dying drive?** Rescue Copy it to an image file or another drive, then work on the copy,
 never the dying drive.
 
+**Get into my own drive when I've forgotten the passphrase?** Right-click the locked drive → Recover a Forgotten
+Passphrase. Tick that it's yours, then try the passwords you half-remember, a word list, or a pattern. It only reads
+the drive and nothing leaves the computer, so it can find a weak or half-remembered passphrase, not break a strong one.
+
 The built-in Help (F1) covers everything else, step by step.
 
 ## When something goes wrong
@@ -307,7 +321,7 @@ Help → Check for Updates tells you when there's a new version. On Arch you don
 cd diskanvil && git pull
 cd packaging/arch && makepkg -si
 ```
-On Windows, run the new .msi. It replaces the old version and keeps your settings.
+On Windows, run the new setup.exe. It replaces the old version and keeps your settings.
 
 ## Building
 

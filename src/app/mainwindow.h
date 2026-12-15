@@ -66,6 +66,7 @@ private:
     // DiskAnvil Live's write protection (writeblock.h): every drive read-only but its own stick.
     QAction *m_writeBlock = nullptr;
     QAction *m_remoteHelp = nullptr;
+    QAction *m_components = nullptr;
     QAction *m_netBoot = nullptr;
     void setWriteBlock(const QStringList &args);
     void updateWriteBlockNotice();
@@ -149,7 +150,9 @@ private:
     QAction *m_startup = nullptr;
     QAction *m_unlock = nullptr;
     QAction *m_lock = nullptr;
+    QAction *m_recoverPass = nullptr;
     QAction *m_changePass = nullptr;
+    QAction *m_removeEncryption = nullptr;
     QAction *m_luksBackup = nullptr;
     QAction *m_luksRestore = nullptr;
     QAction *m_openImage = nullptr;

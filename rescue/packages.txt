@@ -92,6 +92,13 @@ thin-provisioning-tools
 mdadm
 ldmtool
 cryptsetup
+# Recover a Forgotten Passphrase: john ships luks2john/bitlocker2john/veracrypt2john too.
+john
+hashcat
+# hashcat ships luks2hashcat.py and bitlocker2hashcat.py (the hash extractors Show Hash uses), and
+# they are python3 scripts, but hashcat does not depend on python - pull it in explicitly.
+# (Debian names it python3; there is no bare "python" package.)
+python3
 sqlite3
 parted
 gdisk

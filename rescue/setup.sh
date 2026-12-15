@@ -18,8 +18,14 @@ locale-gen >/dev/null
 echo 'LANG=en_US.UTF-8' > /etc/default/locale
 echo diskanvil-live > /etc/hostname
 
-# The one user, without a password: whoever is at the PC owns it. sudo and polkit
-# (files/etc) don't ask either.
+# The PC's owner is whoever is at it: the live session logs straight in as root (autologin.conf),
+# so every rescue job - reading an encrypted drive, writing one, wiping one - just works with no
+# password and no sudo. root's home gets the same session start and desktop settings as the skel.
+cp -aT /etc/skel /root
+chown -R root:root /root
+
+# A plain "rescue" account is still kept, with a password only while Remote Help is on: that is the
+# account a helper logs into over SSH (letting someone into a root shell over SSH is not offered).
 useradd --create-home --shell /bin/bash --comment "DiskAnvil Live" rescue
 passwd --delete rescue >/dev/null
 # video and input: the screen (diskanvil-shell draws straight to it) and the mouse and keyboard.
@@ -27,8 +33,6 @@ for group in sudo netdev plugdev video input; do
     if getent group "$group" >/dev/null; then usermod -aG "$group" rescue; fi
 done
 chmod 0440 /etc/sudoers.d/diskanvil-live
-
-# No desktop: the screen is DiskAnvil Live's own (diskanvil-shell, started by the session).
 chown -R rescue:rescue /home/rescue
 
 # Everything DiskAnvil can use is here, so nothing it offers is missing in the rescue system.

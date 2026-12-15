@@ -139,7 +139,7 @@ if [ "$final" = no ]; then
     } > "$dir/network.txt"
 fi
 # The desktop's own logs, DiskAnvil's among them
-for file in "$state"/session/*.log /home/rescue/.local/share/xorg/Xorg.*.log; do
+for file in "$state"/session/*.log /root/.local/share/xorg/Xorg.*.log /home/rescue/.local/share/xorg/Xorg.*.log; do
     [ -f "$file" ] && cp "$file" "$dir/"
 done
 

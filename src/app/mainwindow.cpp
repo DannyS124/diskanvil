@@ -72,6 +72,10 @@
 #include "theme.h"
 #include "testbootdialog.h"
 #include "thememaker.h"
+#include "componentsdialog.h"
+#include "decryptdialog.h"
+#include "decryptvol.h"
+#include "passrecoverdialog.h"
 #include "tryrepairdialog.h"
 #include "winredialog.h"
 #include "updates.h"
@@ -559,6 +563,44 @@ void MainWindow::createActions()
             m_udisks->lock(*v);
     });
 
+    m_recoverPass = new QAction(themeIcon("object-unlocked", "dialog-password"), tr("Reco&ver Forgotten Passphrase…"), this);
+    m_recoverPass->setObjectName(QStringLiteral("recoverPass"));
+    m_recoverPass->setToolTip(tr("Locked out of your own encrypted drive? Try to find the passphrase by guesses, a word list "
+                                 "or a pattern. The drive is only read, and nothing leaves this computer."));
+    connect(m_recoverPass, &QAction::triggered, this, [this] {
+        const Volume *v = selectedVolume();
+        if (!v)
+            return;
+        const QString path = v->objectPath;
+        // The built-in engine reads the raw drive. On Windows a locked volume often has no drive
+        // letter, and the per-volume device path is unreliable; the route that works (and that
+        // forensic tools use) is to open the whole physical drive and read at the partition's byte
+        // offset. So pass "\\.\PhysicalDriveN|<offset>" - the N comes from objectPath's HarddiskN,
+        // the offset is the partition start. On Linux v->device (/dev/sdaN) is the readable node and
+        // is what the cryptsetup engine needs.
+#ifdef Q_OS_WIN
+        QString readPath = v->objectPath;
+        const int hd = v->objectPath.indexOf(QStringLiteral("Harddisk"));
+        if (hd >= 0) {
+            bool ok = false;
+            const int disk = v->objectPath.mid(hd + 8).section(QLatin1Char('\\'), 0, 0).toInt(&ok);
+            if (ok)
+                readPath = QStringLiteral("\\\\.\\PhysicalDrive%1").arg(disk);
+        }
+        readPath += QStringLiteral("|%1").arg(v->offset);
+#else
+        const QString readPath = v->device;
+#endif
+        PassRecoverDialog dialog(readPath, v->fsType, volumeTitle(*v), this);
+        if (dialog.exec() != QDialog::Accepted || dialog.passphrase().isEmpty())
+            return;
+        // Accepted means the person found the passphrase and chose "Unlock Now".
+        if (const Volume *fresh = volumeByPath(path))
+            m_udisks->unlock(*fresh, dialog.passphrase());
+        else
+            gone();
+    });
+
 #ifdef Q_OS_WIN
     m_changePass = new QAction(themeIcon("document-encrypt", "dialog-password"), tr("Change BitLocker &Password…"), this);
 #else
@@ -576,6 +618,32 @@ void MainWindow::createActions()
             m_udisks->changePassphrase(*fresh, dialog.oldPassphrase(), dialog.newPassphrase());
         else
             gone();
+    });
+
+    m_removeEncryption = new QAction(themeIcon("object-unlocked", "edit-delete"), tr("&Remove Encryption…"), this);
+    m_removeEncryption->setObjectName(QStringLiteral("removeEncryption"));
+    m_removeEncryption->setToolTip(tr("Turn this LUKS drive back into a plain, unencrypted drive, keeping your files. "
+                                      "It rewrites the whole drive, so it is slow, and it can't be undone."));
+    connect(m_removeEncryption, &QAction::triggered, this, [this] {
+        const Volume *v = selectedVolume();
+        if (!v)
+            return;
+        const Disk *disk = m_udisks->diskOf(*v);
+        const QString blockPath = disk ? disk->blockPath : QString();
+        QString target = v->device;
+#ifdef Q_OS_WIN
+        // BitLocker's manage-bde works on the drive letter of the unlocked volume, not a device path.
+        const QStringList mounts = v->mounts();
+        target = mounts.isEmpty() ? QString() : decryptvol::driveLetterOf(mounts.constFirst());
+        if (target.isEmpty()) {
+            statusBar()->showMessage(tr("Give the drive a letter (open it once) before removing encryption."), 8000);
+            return;
+        }
+#endif
+        DecryptDialog dialog(target, v->fsType, volumeTitle(*v), this);
+        dialog.exec();
+        // The drive may now be a plain filesystem - re-probe it so the view shows what's really there.
+        m_udisks->rescan(blockPath);
     });
 
     m_luksBackup = new QAction(themeIcon("document-save", "document-save"), tr("Back Up Encryption &Header…"), this);
@@ -966,6 +1034,11 @@ void MainWindow::createActions()
     m_remoteHelp->setToolTip(tr("Someone you trust, on the same network, sees this screen and can use it, or works in a terminal"));
     connect(m_remoteHelp, &QAction::triggered, this, [this] { RemoteHelpDialog(toolParent()).exec(); });
 
+    m_components = new QAction(themeIcon("system-software-install", "package-x-generic"), tr("Optional &Components…"), this);
+    m_components->setObjectName(QStringLiteral("components"));
+    m_components->setToolTip(tr("Install only the extra programs you want — for recovering a passphrase, trying to start a drive, and more"));
+    connect(m_components, &QAction::triggered, this, [this] { ComponentsDialog(toolParent()).exec(); });
+
     m_netBoot = new QAction(themeIcon("network-server", "network-wired"), tr("Start Other PCs from This One…"), this);
     m_netBoot->setObjectName(QStringLiteral("netBoot"));
     m_netBoot->setToolTip(tr("Other PCs on the same network start DiskAnvil Live from this one, with nothing installed on them"));
@@ -1093,7 +1166,7 @@ void MainWindow::createActions()
     action->addSeparator();
     action->addActions({m_open, m_mount, m_unmount, m_safelyRemove});
     action->addSeparator();
-    action->addActions({m_unlock, m_lock, m_changePass, m_luksBackup, m_luksRestore});
+    action->addActions({m_unlock, m_lock, m_recoverPass, m_changePass, m_removeEncryption, m_luksBackup, m_luksRestore});
     action->addSeparator();
     action->addActions({m_newPartition, m_format, m_resize, m_rename, m_typeFlags, m_check, m_startup, m_delete});
     action->addSeparator();
@@ -1162,6 +1235,8 @@ void MainWindow::createActions()
         tools->addAction(m_lookCloser);
         tools->addAction(m_productKey);
         tools->addAction(m_certificates);
+        if (ComponentsDialog::possible())
+            tools->addAction(m_components);
         tools->addSeparator();
 #ifdef Q_OS_WIN
         // Quick Fixes' tools, and add-ons (Linux commands), aren't in the Windows version yet.
@@ -1862,6 +1937,17 @@ void MainWindow::updateActions()
     m_safelyRemove->setEnabled(d && !d->isSystem && !d->isLoop && d->canPowerOff && !busy);
     m_unlock->setEnabled(v && v->encrypted && v->cleartextPath.isEmpty() && !busy);
     m_lock->setEnabled(v && v->encrypted && !v->cleartextPath.isEmpty() && !v->isSystem && !busy);
+    m_recoverPass->setEnabled(v && v->encrypted && v->cleartextPath.isEmpty() && !busy && PassRecoverDialog::possible(v->fsType));
+    // Remove Encryption. On Linux it is a locked LUKS drive that is writable (reencrypt rewrites it,
+    // so it must be lockable, not in use, and not read-only or a system drive). On Windows it is an
+    // unlocked BitLocker drive (manage-bde -off decrypts it in place, so it needs a drive letter).
+#ifdef Q_OS_WIN
+    m_removeEncryption->setEnabled(v && v->encrypted && !v->mounts().isEmpty() && !v->isSystem
+                                   && DecryptDialog::possible(v->fsType));
+#else
+    m_removeEncryption->setEnabled(v && v->encrypted && v->cleartextPath.isEmpty() && !v->isSystem && changeable
+                                   && DecryptDialog::possible(v->fsType));
+#endif
 #ifdef Q_OS_WIN
     // BitLocker's password changes while it's unlocked; Windows' own drive uses the TPM.
     m_changePass->setEnabled(changeable && v && v->encrypted && !v->cleartextPath.isEmpty() && !v->isSystem);
@@ -2076,7 +2162,7 @@ void MainWindow::buildContextMenu(QMenu *menu)
 
     if (v) {
         menu->addSection(volumeTitle(*v));
-        add({m_open, m_usage, m_mount, m_unmount, m_unlock, m_lock});
+        add({m_open, m_usage, m_mount, m_unmount, m_unlock, m_recoverPass, m_lock});
 #ifndef Q_OS_WIN
         if (!v->mounts().isEmpty())
             add({m_whoUses});

@@ -34,6 +34,10 @@
 #include "../src/drives/typedialog.h"
 #include "../src/app/translations.h"
 #include "../src/drives/udisks.h"
+#include "../src/tools/passrecoverdialog.h"
+#include "../src/tools/decryptdialog.h"
+#include "../src/tools/componentsdialog.h"
+#include <QCheckBox>
 
 #include <QApplication>
 #include <QGuiApplication>
@@ -109,6 +113,31 @@ int main(int argc, char *argv[])
     save(addonsDialog, out.filePath(QStringLiteral("addons.png")));
     ThemeMaker themeMaker(&addons);
     save(themeMaker, out.filePath(QStringLiteral("theme-maker.png")));
+
+    // The encryption features and the optional-components installer.
+    {
+        ComponentsDialog components;
+        save(components, out.filePath(QStringLiteral("optional-components.png")));
+    }
+    {
+        PassRecoverDialog recover(QStringLiteral("/dev/sdb2"), QStringLiteral("crypto_LUKS"),
+                                  QStringLiteral("Backup SSD — LUKS"));
+        // Tick "this drive is mine" so the controls show enabled, as they are in use.
+        const auto boxes = recover.findChildren<QCheckBox *>();
+        for (QCheckBox *b : boxes)
+            if (b->text().contains(QStringLiteral("mine"), Qt::CaseInsensitive)) {
+                b->setChecked(true);
+                break;
+            }
+        QApplication::processEvents();
+        save(recover, out.filePath(QStringLiteral("recover-passphrase.png")));
+    }
+    {
+        DecryptDialog decrypt(QStringLiteral("/dev/sdb2"), QStringLiteral("crypto_LUKS"),
+                              QStringLiteral("Backup SSD — LUKS"));
+        save(decrypt, out.filePath(QStringLiteral("remove-encryption.png")));
+    }
+
     previewHome(udisks, out);
     {
         // The main window (with the warning banner when a drive here has one), then in each
