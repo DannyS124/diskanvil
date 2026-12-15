@@ -14,6 +14,20 @@
 #include <openssl/kdf.h>
 #include <openssl/params.h>
 
+// The Argon2 KDF parameter names arrived with OpenSSL 3.2; older headers (e.g. OpenSSL 3.0 on
+// Ubuntu 22.04, where the AppImage is built) don't define them. Fall back to OpenSSL's own string
+// values so this compiles everywhere - where the provider has no Argon2, EVP_KDF_fetch just returns
+// null and argon2() below degrades to "no match", which is the right behaviour on an old library.
+#ifndef OSSL_KDF_PARAM_ARGON2_MEMCOST
+#define OSSL_KDF_PARAM_ARGON2_MEMCOST "memcost"
+#endif
+#ifndef OSSL_KDF_PARAM_ARGON2_LANES
+#define OSSL_KDF_PARAM_ARGON2_LANES "lanes"
+#endif
+#ifndef OSSL_KDF_PARAM_THREADS
+#define OSSL_KDF_PARAM_THREADS "threads"
+#endif
+
 #include <cstring>
 
 #ifdef Q_OS_WIN
