@@ -154,6 +154,14 @@ back with their real names and folders, whatever kind they are.
 <td width="50%"><img src="docs/shots/write-speed.png" alt="Write Speed Over Time on a 2 GB drive"><br><sub><b>Write Speed Over Time</b>: the speed drawn as it writes</sub></td>
 <td width="50%"><img src="docs/shots/hardware-check.png" alt="Hardware Check showing the PC's parts"><br><sub><b>Hardware Check</b>: the PC's parts, heat under load, battery, keys, screen and camera</sub></td>
 </tr>
+<tr>
+<td width="50%"><img src="docs/shots/recover-passphrase.png" alt="Recover a Forgotten Passphrase, with the ways to try listed"><br><sub><b>Recover a Forgotten Passphrase</b>: for a drive that's yours — guesses you half-remember, a word list, or a pattern, and the drive is only read</sub></td>
+<td width="50%"><img src="docs/shots/remove-encryption.png" alt="Remove Encryption, with the backup confirmation"><br><sub><b>Remove Encryption</b>: turn a drive of yours back into a plain one, keeping your files</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/shots/optional-components.png" alt="Optional Components, a list of features and whether their program is installed"><br><sub><b>Optional Components</b>: install just the extra programs a feature needs, through your package manager</sub></td>
+<td width="50%"></td>
+</tr>
 </table>
 
 <sub>Taken on DiskAnvil Live in a virtual machine, which is why the drives and the PC show as QEMU's.</sub>
