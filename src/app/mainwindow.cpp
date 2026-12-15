@@ -73,6 +73,7 @@
 #include "testbootdialog.h"
 #include "thememaker.h"
 #include "componentsdialog.h"
+#include "decryptdialog.h"
 #include "passrecoverdialog.h"
 #include "tryrepairdialog.h"
 #include "winredialog.h"
@@ -618,6 +619,25 @@ void MainWindow::createActions()
             gone();
     });
 
+    m_removeEncryption = new QAction(themeIcon("object-unlocked", "edit-delete"), tr("&Remove Encryption…"), this);
+    m_removeEncryption->setObjectName(QStringLiteral("removeEncryption"));
+    m_removeEncryption->setToolTip(tr("Turn this LUKS drive back into a plain, unencrypted drive, keeping your files. "
+                                      "It rewrites the whole drive, so it is slow, and it can't be undone."));
+    connect(m_removeEncryption, &QAction::triggered, this, [this] {
+        const Volume *v = selectedVolume();
+        if (!v)
+            return;
+        const Disk *disk = m_udisks->diskOf(*v);
+        const QString blockPath = disk ? disk->blockPath : QString();
+        DecryptDialog dialog(v->device, v->fsType, volumeTitle(*v), this);
+        dialog.exec();
+        // The drive may now be a plain filesystem - re-probe it so the view shows what's really there.
+        m_udisks->rescan(blockPath);
+    });
+#ifdef Q_OS_WIN
+    m_removeEncryption->setVisible(false); // LUKS decrypt is Linux's; BitLocker uses Windows' own Turn off BitLocker
+#endif
+
     m_luksBackup = new QAction(themeIcon("document-save", "document-save"), tr("Back Up Encryption &Header…"), this);
     m_luksBackup->setObjectName(QStringLiteral("luksBackup"));
     m_luksBackup->setToolTip(tr("A copy of the LUKS header, which holds the drive's keys: if the header is ever damaged, the copy "
@@ -1138,7 +1158,7 @@ void MainWindow::createActions()
     action->addSeparator();
     action->addActions({m_open, m_mount, m_unmount, m_safelyRemove});
     action->addSeparator();
-    action->addActions({m_unlock, m_lock, m_recoverPass, m_changePass, m_luksBackup, m_luksRestore});
+    action->addActions({m_unlock, m_lock, m_recoverPass, m_changePass, m_removeEncryption, m_luksBackup, m_luksRestore});
     action->addSeparator();
     action->addActions({m_newPartition, m_format, m_resize, m_rename, m_typeFlags, m_check, m_startup, m_delete});
     action->addSeparator();
@@ -1910,6 +1930,10 @@ void MainWindow::updateActions()
     m_unlock->setEnabled(v && v->encrypted && v->cleartextPath.isEmpty() && !busy);
     m_lock->setEnabled(v && v->encrypted && !v->cleartextPath.isEmpty() && !v->isSystem && !busy);
     m_recoverPass->setEnabled(v && v->encrypted && v->cleartextPath.isEmpty() && !busy && PassRecoverDialog::possible(v->fsType));
+    // Remove Encryption: a locked LUKS drive that is writable (reencrypt rewrites it, so it must be
+    // lockable, not in use, and not read-only or a system drive).
+    m_removeEncryption->setEnabled(v && v->encrypted && v->cleartextPath.isEmpty() && !v->isSystem && changeable
+                                   && DecryptDialog::possible(v->fsType));
 #ifdef Q_OS_WIN
     // BitLocker's password changes while it's unlocked; Windows' own drive uses the TPM.
     m_changePass->setEnabled(changeable && v && v->encrypted && !v->cleartextPath.isEmpty() && !v->isSystem);

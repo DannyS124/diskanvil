@@ -80,4 +80,5 @@ void lvmTests();
 void passrecoverTests();
 void componentsTests();
 void recoverLiveTests();
+void decryptvolTests();
 void stopTests();

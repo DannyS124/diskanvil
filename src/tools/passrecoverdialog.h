@@ -78,6 +78,7 @@ private:
     QPlainTextEdit *m_seeds;   // Variants
     QLineEdit *m_wordlist;     // Wordlist
     QCheckBox *m_useCommon;    // Wordlist
+    QCheckBox *m_useBig;       // Wordlist: the big built-in rockyou list
     QPushButton *m_browse;     // Wordlist
     QLineEdit *m_mask;         // Mask
     QPlainTextEdit *m_output;

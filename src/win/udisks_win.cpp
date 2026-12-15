@@ -845,8 +845,11 @@ void UDisks::refresh()
                         v.fsUsage = r.usage;
                         v.hasFilesystem = r.usage == QLatin1String("filesystem");
                         v.label = r.label;
-                        // BitLocker that Windows can't read is locked; unlocked, it's NTFS to Windows.
-                        v.encrypted = r.type == QLatin1String("BitLocker");
+                        // Anything the probe calls "crypto" is encrypted: BitLocker that Windows
+                        // can't read (locked), or a LUKS drive made on Linux (Windows has no driver
+                        // for it, so it offers to format it - it must not be formatted). Marking it
+                        // encrypted is what offers "Recover a Forgotten Passphrase" for it.
+                        v.encrypted = r.usage == QLatin1String("crypto");
                     } else if (r.type == QLatin1String("BitLocker")) {
                         // Unlocked BitLocker: Windows reads the file system inside, the drive holds
                         // BitLocker. The volume is its own cleartext side, the way LUKS has one.

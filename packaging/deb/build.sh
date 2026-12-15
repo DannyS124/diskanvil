@@ -1,9 +1,11 @@
 #!/bin/bash
 # Builds the .deb in a clean Debian container and runs the test suites that don't need
-# root or a running UDisks. Needs podman (no root). The package ends up in packaging/deb/out/.
+# root or a running UDisks. Needs podman or docker. The package ends up in packaging/deb/out/.
 #   packaging/deb/build.sh [debian release, default trixie]
 set -euo pipefail
 release=${1:-trixie}
+# podman if present, otherwise docker; ":Z" is a podman/SELinux thing docker doesn't want here.
+if command -v podman >/dev/null 2>&1; then rt=podman; z=":Z"; else rt=docker; z=""; fi
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out="$root/packaging/deb/out"
 mkdir -p "$out"
@@ -48,5 +50,5 @@ dpkg-deb -f "$deb" Package Version Depends | sed 's/^/  /'
 exit $failed
 INSIDE
 chmod +x "$work/inside.sh"
-podman run --rm -v "$work:/work:Z" -v "$out:/out:Z" "docker.io/library/debian:$release" /work/inside.sh
+"$rt" run --rm -v "$work:/work$z" -v "$out:/out$z" "docker.io/library/debian:$release" /work/inside.sh
 echo "==> $(ls -t "$out"/*.deb | head -1)"

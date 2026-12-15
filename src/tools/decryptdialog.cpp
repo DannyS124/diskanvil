@@ -1,0 +1,194 @@
+// SPDX-FileCopyrightText: 2026 Danny S
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "decryptdialog.h"
+
+#include "decryptvol.h"
+#include "hostprocess.h"
+#include "rescuestick.h"
+
+#include <QCheckBox>
+#include <QDialogButtonBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QVBoxLayout>
+
+#ifndef Q_OS_WIN
+#include <unistd.h>
+#endif
+
+namespace {
+// Same escalation the recovery feature uses: Live has passwordless sudo; a PC goes through pkexec.
+QStringList asRoot(const QString &script)
+{
+#ifdef Q_OS_WIN
+    Q_UNUSED(script)
+    return {};
+#else
+    const QStringList inner{QStringLiteral("bash"), QStringLiteral("-c"), script};
+    if (rescue::runningInRescue())
+        return QStringList{QStringLiteral("sudo"), QStringLiteral("-n")} + inner;
+    if (::geteuid() != 0)
+        return host::command(QStringList{QStringLiteral("pkexec")} + inner);
+    return host::command(inner);
+#endif
+}
+} // namespace
+
+bool DecryptDialog::possible(const QString &fsType)
+{
+#ifdef Q_OS_WIN
+    Q_UNUSED(fsType)
+    return false; // BitLocker is removed with Windows' own "Turn off BitLocker".
+#else
+    return decryptvol::possible(fsType);
+#endif
+}
+
+DecryptDialog::DecryptDialog(const QString &device, const QString &fsType, const QString &title, QWidget *parent)
+    : QDialog(parent), m_device(device)
+{
+    Q_UNUSED(fsType)
+    setWindowTitle(tr("Remove Encryption"));
+    auto *layout = new QVBoxLayout(this);
+
+    auto *heading = new QLabel(tr("Remove encryption from %1").arg(title), this);
+    QFont f = heading->font();
+    f.setBold(true);
+    heading->setFont(f);
+    layout->addWidget(heading);
+
+    auto *blurb = new QLabel(
+        tr("This turns the drive back into a plain, unencrypted drive and keeps your files. It is "
+           "only for a drive that is yours and that you no longer want encrypted.\n\n"
+           "• It rewrites the whole drive, so it can take a long time.\n"
+           "• Do not unplug the drive or close the lid while it runs.\n"
+           "• Back up anything important first — if it is interrupted the drive can be left "
+           "half-converted."),
+        this);
+    blurb->setWordWrap(true);
+    layout->addWidget(blurb);
+
+    m_confirm = new QCheckBox(tr("This drive is mine, I have a backup, and I understand it can't be undone."), this);
+    layout->addWidget(m_confirm);
+
+    auto *passRow = new QLabel(tr("Current passphrase:"), this);
+    layout->addWidget(passRow);
+    m_pass = new QLineEdit(this);
+    m_pass->setEchoMode(QLineEdit::Password);
+    layout->addWidget(m_pass);
+
+    m_progress = new QProgressBar(this);
+    m_progress->setRange(0, 100);
+    m_progress->setValue(0);
+    m_progress->setVisible(false);
+    layout->addWidget(m_progress);
+
+    m_status = new QLabel(this);
+    m_status->setWordWrap(true);
+    layout->addWidget(m_status);
+
+    m_log = new QPlainTextEdit(this);
+    m_log->setReadOnly(true);
+    m_log->setVisible(false);
+    m_log->setMaximumHeight(120);
+    layout->addWidget(m_log);
+
+    auto *buttons = new QDialogButtonBox(this);
+    m_start = buttons->addButton(tr("Remove Encryption"), QDialogButtonBox::AcceptRole);
+    m_close = buttons->addButton(QDialogButtonBox::Close);
+    layout->addWidget(buttons);
+
+    m_start->setEnabled(false);
+    connect(m_confirm, &QCheckBox::toggled, this, [this](bool on) { m_start->setEnabled(on && !m_process); });
+    connect(m_start, &QPushButton::clicked, this, &DecryptDialog::start);
+    connect(m_close, &QPushButton::clicked, this, &DecryptDialog::reject);
+}
+
+DecryptDialog::~DecryptDialog()
+{
+    if (m_process) {
+        // Don't block, and don't kill it: a half-done decrypt is the worst outcome. Detach and let
+        // it run to the end; it reports to no one once the dialog is gone, which is fine.
+        QProcess *p = m_process;
+        m_process = nullptr;
+        p->setParent(nullptr);
+        p->disconnect();
+        QObject::connect(p, &QProcess::finished, p, &QObject::deleteLater);
+    }
+}
+
+void DecryptDialog::reject()
+{
+    QDialog::reject();
+}
+
+void DecryptDialog::start()
+{
+    if (!m_confirm->isChecked() || m_process)
+        return;
+    if (m_pass->text().isEmpty()) {
+        m_status->setText(tr("Enter the drive's current passphrase first."));
+        return;
+    }
+
+    m_start->setEnabled(false);
+    m_confirm->setEnabled(false);
+    m_pass->setEnabled(false);
+    m_progress->setVisible(true);
+    m_progress->setRange(0, 0); // busy until the first percentage arrives
+    m_log->setVisible(true);
+    m_log->clear();
+    m_status->setText(tr("Removing encryption… this can take a long time. Don't interrupt it."));
+
+    const QStringList command = asRoot(decryptvol::script(m_device));
+    m_process = new QProcess(this);
+    m_process->setProcessChannelMode(QProcess::MergedChannels);
+
+    connect(m_process, &QProcess::readyRead, this, [this] {
+        const QString text = QString::fromLocal8Bit(m_process->readAll());
+        for (const QString &line : text.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+            const int pct = decryptvol::progressPercent(line);
+            if (pct >= 0) {
+                if (m_progress->maximum() == 0)
+                    m_progress->setRange(0, 100);
+                m_progress->setValue(pct);
+                m_status->setText(tr("Removing encryption… %1%").arg(pct));
+            }
+            m_log->appendPlainText(line.trimmed());
+        }
+    });
+    connect(m_process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
+        const QString all = m_log->toPlainText();
+        m_process->deleteLater();
+        m_process = nullptr;
+        m_pass->clear();
+        m_progress->setRange(0, 100);
+        if (all.contains(QLatin1String(decryptvol::kDone)) && code == 0) {
+            m_progress->setValue(100);
+            m_status->setText(tr("Done — the drive is no longer encrypted. You can use it normally now."));
+            m_start->setVisible(false);
+            m_close->setText(tr("Close"));
+        } else {
+            QString why = tr("the drive was not changed");
+            const int at = all.indexOf(QLatin1String(decryptvol::kError));
+            if (at >= 0)
+                why = all.mid(at + int(qstrlen(decryptvol::kError))).section(QLatin1Char('\n'), 0, 0).trimmed();
+            m_progress->setVisible(false);
+            m_status->setText(tr("Couldn't remove the encryption: %1").arg(why));
+            m_confirm->setEnabled(true);
+            m_pass->setEnabled(true);
+            m_start->setEnabled(m_confirm->isChecked());
+        }
+    });
+
+    m_process->start(command.constFirst(), command.mid(1));
+    if (m_process->waitForStarted(5000)) {
+        // Hand cryptsetup the passphrase the way an interactive prompt would receive it.
+        m_process->write(m_pass->text().toUtf8() + '\n');
+    }
+}

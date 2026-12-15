@@ -116,6 +116,7 @@ PassRecoverDialog::PassRecoverDialog(const QString &device, const QString &fsTyp
     , m_seeds(new QPlainTextEdit)
     , m_wordlist(new QLineEdit)
     , m_useCommon(new QCheckBox(tr("Use the built-in list of the most common passphrases")))
+    , m_useBig(new QCheckBox(tr("Use the big built-in list (rockyou, ~1.3 million passphrases — much slower)")))
     , m_browse(new QPushButton(tr("Choose…")))
     , m_mask(new QLineEdit)
     , m_output(new QPlainTextEdit)
@@ -159,6 +160,9 @@ PassRecoverDialog::PassRecoverDialog(const QString &device, const QString &fsTyp
     pickRow->addWidget(m_browse);
     wordlistLayout->addLayout(pickRow);
     wordlistLayout->addWidget(m_useCommon);
+    wordlistLayout->addWidget(m_useBig);
+    // The big list is only there if it was built into this program.
+    m_useBig->setVisible(QFile::exists(QStringLiteral(":/data/wordlists/rockyou.txt")));
     wordlistLayout->addStretch();
 
     // Mask page.
@@ -271,8 +275,16 @@ PassRecoverDialog::PassRecoverDialog(const QString &device, const QString &fsTyp
     });
     connect(m_attack, &QComboBox::currentIndexChanged, this, &PassRecoverDialog::updateInputs);
     connect(m_useCommon, &QCheckBox::toggled, this, [this](bool on) {
-        m_wordlist->setDisabled(on);
-        m_browse->setDisabled(on);
+        if (on)
+            m_useBig->setChecked(false);
+        m_wordlist->setDisabled(on || m_useBig->isChecked());
+        m_browse->setDisabled(on || m_useBig->isChecked());
+    });
+    connect(m_useBig, &QCheckBox::toggled, this, [this](bool on) {
+        if (on)
+            m_useCommon->setChecked(false);
+        m_wordlist->setDisabled(on || m_useCommon->isChecked());
+        m_browse->setDisabled(on || m_useCommon->isChecked());
     });
     connect(m_browse, &QPushButton::clicked, this, [this] {
         const QString file = QFileDialog::getOpenFileName(this, tr("Choose a Word List"), QDir::homePath());
@@ -431,6 +443,17 @@ bool PassRecoverDialog::prepareCandidates(passrecover::Job &job)
         return true;
     }
     case Attack::Wordlist: {
+        if (m_useBig->isChecked()) {
+            // The big built-in list: copy the embedded rockyou file out to where the engines read it.
+            QFile src(QStringLiteral(":/data/wordlists/rockyou.txt"));
+            QFile dst{QString::fromLatin1(kWords)};
+            if (!src.open(QIODevice::ReadOnly) || !dst.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                return fail(tr("The big built-in list couldn't be prepared."));
+            dst.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            dst.write(src.readAll());
+            job.wordlistPath = QLatin1String(kWords);
+            return true;
+        }
         if (m_useCommon->isChecked() || m_wordlist->text().trimmed().isEmpty()) {
             if (!writeWords(commonList()))
                 return fail(tr("The built-in list couldn't be prepared."));

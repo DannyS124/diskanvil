@@ -152,6 +152,7 @@ private:
     QAction *m_lock = nullptr;
     QAction *m_recoverPass = nullptr;
     QAction *m_changePass = nullptr;
+    QAction *m_removeEncryption = nullptr;
     QAction *m_luksBackup = nullptr;
     QAction *m_luksRestore = nullptr;
     QAction *m_openImage = nullptr;
