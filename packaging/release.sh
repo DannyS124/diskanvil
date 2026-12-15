@@ -169,7 +169,7 @@ case "$cmd" in
 
     # DiskAnvil Live, from the same source, so the stick always has the same DiskAnvil.
     echo "==> building DiskAnvil Live $v (podman, takes a while)"
-    command -v podman >/dev/null || die "podman is needed to build DiskAnvil Live"
+    { command -v podman || command -v docker; } >/dev/null || die "podman or docker is needed to build DiskAnvil Live"
     rescue/build.sh >"$logs/rescue.log" 2>&1 || { tail -20 "$logs/rescue.log"; die "DiskAnvil Live didn't build (full log: $logs/rescue.log)"; }
     iso=$(ls -t rescue/out/diskanvil-live-"$v"-*.iso 2>/dev/null | head -1)
     [[ -n "$iso" ]] || die "the DiskAnvil Live build made no ISO for $v"
