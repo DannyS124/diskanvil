@@ -112,6 +112,7 @@ add_library(diskanvil-core STATIC
     src/tools/linuxboot.cpp src/tools/linuxboot.h
     src/tools/tryrepair.cpp src/tools/tryrepair.h
     src/tools/passrecover.cpp src/tools/passrecover.h
+    src/tools/passverify.cpp src/tools/passverify.h
     src/tools/components.cpp src/tools/components.h
     src/tools/winre.cpp src/tools/winre.h
     src/tools/testboot.cpp src/tools/testboot.h

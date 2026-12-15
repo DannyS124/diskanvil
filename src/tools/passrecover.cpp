@@ -44,11 +44,40 @@ QString extractorName(Format format)
     case Format::VeraCrypt:
         return QStringLiteral("veracrypt2john");
     case Format::BitLocker:
-        return QStringLiteral("bitlocker2john");
+        // hashcat's own extractor: it jumps straight to the FVE metadata by the header's offset
+        // pointers (seconds, not a whole-drive scan) and prints proper $bitlocker$ mode-22100 hashes.
+        // john's bitlocker2john only dumped raw VMK material and scanned the entire device, so we
+        // don't use it here.
+        return QStringLiteral("bitlocker2hashcat.py");
     case Format::None:
         break;
     }
     return QString();
+}
+
+// Bash that runs the already-found extractor ($EX) into the hash file and leaves the tool's full
+// output in $ERR for error messages; the caller then checks whether the hash file is non-empty.
+// bitlocker2john is special twice over: it needs "-i <image>", and it prints pages of human-readable
+// detail (nonces, VMKs, salts) alongside the real "$bitlocker$…" lines — so for it we keep only the
+// hash lines. luks2john / luks2hashcat / veracrypt2john already emit a clean hash on stdout.
+QStringList extractToHash(Format format, const QString &quotedDev, const QString &quotedHash)
+{
+    QStringList s;
+    if (format == Format::BitLocker) {
+        // bitlocker2hashcat.py (the extractor named for BitLocker) takes the device as a positional
+        // argument and prints "$bitlocker$<type>$..." lines after some progress text. Force line-
+        // buffering (SB) so each line flushes at once, and grep with -a so a stray binary byte in the
+        // output can't flip grep into "binary file matches" mode and silently drop every hash line.
+        s << QStringLiteral("SB=; command -v stdbuf >/dev/null 2>&1 && SB='stdbuf -oL -eL'");
+        s << QStringLiteral("RAW=$(timeout 600 $SB \"$EX\" %1 2>&1)").arg(quotedDev);
+        // Keep only the MAC-verified types: 0 = user password, 2 = recovery key. The no-MAC variants
+        // (1, 3) are faster but can report a wrong passphrase as a hit, so we never crack those.
+        s << QStringLiteral("printf '%s\\n' \"$RAW\" | grep -a '[$]bitlocker[$][02][$]' > %1").arg(quotedHash);
+        s << QStringLiteral("ERR=$RAW");
+    } else {
+        s << QStringLiteral("ERR=$(timeout 600 \"$EX\" %1 2>&1 >%2)").arg(quotedDev, quotedHash);
+    }
+    return s;
 }
 
 // hashcat's numeric mode for a format; -1 when hashcat can't take it.
@@ -249,9 +278,18 @@ QStringList digitMask(const QString &mask, int cap)
 QString script(const Job &job)
 {
     const QString dev = q(job.device);
-    const QString words = q(QLatin1String(kWords));
+    // The candidates come from whatever the dialog prepared: the built-in list and the remembered-
+    // variants are written to kWords, but a word list the person chose is used from its own path.
+    const QString wordsPath = job.wordlistPath.isEmpty() ? QString::fromLatin1(kWords) : job.wordlistPath;
+    const QString words = q(wordsPath);
     const QString hash = q(QLatin1String(kHash));
     const QString pot = q(QLatin1String(kPot));
+    // Scratch files for the parallel cryptsetup engine: a sentinel carrying the found passphrase (its
+    // presence also tells the other workers to stop) and a running tally of how many were tried.
+    const QString foundRaw = QStringLiteral("/tmp/diskanvil-rec.found");
+    const QString progRaw = QStringLiteral("/tmp/diskanvil-rec.prog");
+    const QString found = q(foundRaw);
+    const QString prog = q(progRaw);
 
     QStringList s;
     s << QStringLiteral("set +e");
@@ -259,26 +297,53 @@ QString script(const Job &job)
     // These scratch files hold key material; keep them private and remove them on any exit so
     // nothing root-owned and readable is left behind in /tmp.
     s << QStringLiteral("umask 077");
-    s << QStringLiteral("trap 'rm -f %1 %2' EXIT").arg(QLatin1String(kHash), QLatin1String(kPot));
+    s << QStringLiteral("trap 'rm -f %1 %2 %3 %4' EXIT")
+             .arg(QLatin1String(kHash), QLatin1String(kPot)).arg(foundRaw, progRaw);
     s << QStringLiteral("rm -f %1 %2").arg(hash, pot); // never trust a leftover from before
     s << QStringLiteral("echo %1").arg(QLatin1String(kStart));
 
     if (job.engine == Engine::Cryptsetup) {
         // Try each candidate straight against the drive. --test-passphrase only reads; it never
-        // unlocks or writes. The passphrase goes in on stdin, so it never shows up in a process
-        // list. For LUKS2 with Argon2 this is a second or two per try, so it is for short lists.
+        // unlocks or writes, and the passphrase goes in on stdin so it never shows in a process list.
+        // The tries run in parallel across the chosen number of cores: a shared sentinel file carries
+        // the hit (its presence also stops the others), and `nice` keeps the desktop responsive.
         const QString typeArgs = cryptsetupTypeArgs(job.format);
         s << QStringLiteral("[ -s %1 ] || { echo '%2 no candidate passphrases'; echo %3; exit 1; }")
                  .arg(words, QLatin1String(kError), QLatin1String(kDone));
-        s << QStringLiteral("n=0");
-        s << QStringLiteral("while IFS= read -r p; do");
-        s << QStringLiteral("  n=$((n+1))");
-        s << QStringLiteral("  [ $((n % 20)) -eq 0 ] && echo \"%1 $n\"").arg(QLatin1String(kTry));
-        s << QStringLiteral("  printf '%s\\n' \"$p\" | cryptsetup open --test-passphrase %1 %2 >/dev/null 2>&1")
-                 .arg(typeArgs, dev);
-        s << QStringLiteral("  if [ $? -eq 0 ]; then printf '%1 %s\\n' \"$p\"; echo %2; exit 0; fi")
-                 .arg(QLatin1String(kFound), QLatin1String(kDone));
-        s << QStringLiteral("done < %1").arg(words);
+        s << QStringLiteral("export DA_ARGS='%1'").arg(typeArgs);
+        s << QStringLiteral("export DA_DEV=%1").arg(dev);
+        s << QStringLiteral("export DA_FOUND=%1").arg(found);
+        s << QStringLiteral("export DA_PROG=%1").arg(prog);
+        s << QStringLiteral(": > \"$DA_PROG\"");
+        s << QStringLiteral("CORES=$(nproc 2>/dev/null || echo 2)");
+        switch (job.cores) {
+        case Cores::One:  s << QStringLiteral("P=1"); break;
+        case Cores::Half: s << QStringLiteral("P=$(( (CORES + 1) / 2 ))"); break;
+        case Cores::All:  s << QStringLiteral("P=$CORES"); break;
+        }
+        s << QStringLiteral("[ \"$P\" -lt 1 ] && P=1");
+        // Argon2 (LUKS2) allocates a lot of memory per try; cap the workers so parallel tries can't
+        // run the machine out of RAM. luksDump is empty for BitLocker/VeraCrypt, so there is no cap.
+        s << QStringLiteral("MEM=$(cryptsetup luksDump \"$DA_DEV\" 2>/dev/null | awk '/Memory:/{print $2; exit}')");
+        s << QStringLiteral("if [ -n \"$MEM\" ] && [ \"$MEM\" -gt 0 ]; then "
+                            "AV=$(awk '/MemAvailable/{print $2; exit}' /proc/meminfo 2>/dev/null || echo 1048576); "
+                            "SAFE=$(( AV / (MEM * 2) )); [ \"$SAFE\" -lt 1 ] && SAFE=1; "
+                            "[ \"$P\" -gt \"$SAFE\" ] && P=$SAFE; fi");
+        s << QStringLiteral("echo \"[DiskAnvil] Trying on $P of $CORES CPU core(s)…\"");
+        // Report the running count every couple of seconds until a worker records a hit.
+        s << QStringLiteral("( while [ ! -e \"$DA_FOUND\" ]; do c=$(wc -l < \"$DA_PROG\" 2>/dev/null); "
+                            "echo \"%1 ${c:-0}\"; sleep 2; done ) &").arg(QLatin1String(kTry));
+        s << QStringLiteral("RPID=$!");
+        // One worker per candidate: skip at once if another already found it, record a hit in the
+        // sentinel, and exit 255 so xargs stops launching the rest. nice lowers priority.
+        s << QStringLiteral("nice -n 10 xargs -P \"$P\" -d '\\n' -n 1 sh -c '"
+                            "[ -e \"$DA_FOUND\" ] && exit 255; "
+                            "if printf \"%s\\n\" \"$1\" | cryptsetup open --test-passphrase $DA_ARGS \"$DA_DEV\" "
+                            ">/dev/null 2>&1; then printf \"%s\" \"$1\" > \"$DA_FOUND\"; exit 255; fi; "
+                            "echo x >> \"$DA_PROG\"' _ < %1").arg(words);
+        s << QStringLiteral("kill \"$RPID\" 2>/dev/null; wait \"$RPID\" 2>/dev/null");
+        s << QStringLiteral("if [ -e %1 ]; then printf '%2 %s\\n' \"$(cat %1)\"; echo %3; exit 0; fi")
+                 .arg(found, QLatin1String(kFound), QLatin1String(kDone));
         s << QStringLiteral("echo %1").arg(QLatin1String(kNone));
         s << QStringLiteral("echo %1").arg(QLatin1String(kDone));
         return s.join(QLatin1Char('\n')) + QLatin1Char('\n');
@@ -292,7 +357,7 @@ QString script(const Job &job)
         const QString tool = extractorName(job.format);
         s << QStringLiteral("EX=$(find_tool %1) || { echo '%2 %1 is not installed'; echo %3; exit 1; }")
                  .arg(q(tool), QLatin1String(kError), QLatin1String(kDone));
-        s << QStringLiteral("ERR=$(\"$EX\" %1 2>&1 >%2)").arg(dev, hash);
+        s << extractToHash(job.format, dev, hash);
         s << QStringLiteral("[ -s %1 ] || { echo \"%2 couldn't get a crackable hash from this drive ($ERR). Its "
                             "encryption may be too new for John; try 'against the drive' instead.\"; echo %3; exit 1; }")
                  .arg(hash, QLatin1String(kError), QLatin1String(kDone));
@@ -314,6 +379,10 @@ QString script(const Job &job)
     } else { // hashcat
         s << QStringLiteral("HC=$(find_tool hashcat) || { echo '%1 hashcat is not installed'; echo %2; exit 1; }")
                  .arg(QLatin1String(kError), QLatin1String(kDone));
+        // Force line-buffering so hashcat's status reaches the app live; without it, output through the
+        // pkexec pipe is block-buffered and the log looks dead for the whole run. stdbuf is optional.
+        s << QStringLiteral("SB=; command -v stdbuf >/dev/null 2>&1 && SB='stdbuf -oL -eL'");
+        s << QStringLiteral("echo '[DiskAnvil] Reading the hash from the drive…'");
         // MODE and TARGET are decided below (at run time for LUKS, since the right tool and hashcat
         // mode depend on the LUKS version — which the static code can't know).
         if (job.format == Format::Luks) {
@@ -323,7 +392,7 @@ QString script(const Job &job)
             s << QStringLiteral("  EX=$(find_tool luks2hashcat.py luks2hashcat) || { echo '%1 luks2hashcat.py is not "
                                 "installed (it ships with hashcat)'; echo %2; exit 1; }")
                      .arg(QLatin1String(kError), QLatin1String(kDone));
-            s << QStringLiteral("  ERR=$(\"$EX\" %1 2>&1 >%2)").arg(dev, hash);
+            s << extractToHash(Format::Luks, dev, hash);
             s << QStringLiteral("  [ -s %1 ] || { echo \"%2 couldn't extract a LUKS2 hash ($ERR). hashcat only takes "
                                 "LUKS2 that uses argon2 + SHA-256 + AES; otherwise use 'against the drive'.\"; echo %3; "
                                 "exit 1; }")
@@ -337,30 +406,49 @@ QString script(const Job &job)
             const QString tool = extractorName(job.format);
             s << QStringLiteral("EX=$(find_tool %1) || { echo '%2 %1 is not installed'; echo %3; exit 1; }")
                      .arg(q(tool), QLatin1String(kError), QLatin1String(kDone));
-            s << QStringLiteral("ERR=$(\"$EX\" %1 2>&1 >%2)").arg(dev, hash);
+            s << extractToHash(job.format, dev, hash);
             s << QStringLiteral("[ -s %1 ] || { echo \"%2 couldn't get a crackable hash from this drive ($ERR).\"; "
                                 "echo %3; exit 1; }")
                      .arg(hash, QLatin1String(kError), QLatin1String(kDone));
             s << QStringLiteral("MODE=%1; TARGET=%2").arg(QString::number(hashcatMode(job.format)), hash);
         }
-        QString run = QStringLiteral("\"$HC\" -m \"$MODE\" --potfile-path=%1 -D 1,2").arg(pot);
+        // Piped (not a terminal) hashcat shows no live screen, so the log would look dead while the GPU
+        // works. --status --status-timer prints a progress block on a timer so there is visible output.
+        s << QStringLiteral("echo '[DiskAnvil] Starting hashcat on the GPU. Building the GPU kernel on the "
+                            "first run can take up to a minute with no output — this is normal.'");
+        // A hashcat left over from an earlier run that was stopped keeps holding GPU memory and would
+        // starve this one (the app can't kill it — pkexec detaches it as root — but this run can, by
+        // the PID we stored). Clear it, then record this run's PID so a future run can do the same.
+        s << QStringLiteral("HCPID=/tmp/diskanvil-rec.hcpid");
+        s << QStringLiteral("[ -f \"$HCPID\" ] && kill -9 \"$(cat \"$HCPID\" 2>/dev/null)\" 2>/dev/null");
+        s << QStringLiteral("rm -f \"$HCPID\"");
+        // -D 2 = GPU devices only (full graphics card, not split with the CPU); -w 3 = high workload
+        // so it pushes the card hard. --force gets past a missing CUDA SDK by using the OpenCL/HIP path.
+        QString run = QStringLiteral("$SB \"$HC\" -m \"$MODE\" --potfile-path=%1 -D 2 -w 3 --force "
+                                     "--status --status-timer=5").arg(pot);
         if (job.attack == Attack::Mask)
             run += QStringLiteral(" -a 3 \"$TARGET\" %1").arg(q(job.mask));
         else
             run += QStringLiteral(" -a 0 \"$TARGET\" %1").arg(words);
-        s << run;
-        s << QStringLiteral("rc=$?");
+        // Run in the background so we can capture the PID (for the cleanup above), then wait on it.
+        s << (run + QStringLiteral(" &"));
+        s << QStringLiteral("HC_RUN=$!");
+        s << QStringLiteral("echo \"$HC_RUN\" > \"$HCPID\"");
+        s << QStringLiteral("wait \"$HC_RUN\"; rc=$?");
+        s << QStringLiteral("rm -f \"$HCPID\"");
         // hashcat writes the potfile only on a genuine crack, so read the result from there — never
         // from --show's stdout, which also prints diagnostics that must not be mistaken for a match.
         s << QStringLiteral("PASS=");
         s << QStringLiteral("[ -s %1 ] && PASS=$(\"$HC\" -m \"$MODE\" --potfile-path=%1 --show \"$TARGET\" 2>/dev/null "
                             "| head -n1 | cut -d: -f2-)")
                  .arg(pot);
-        // An exit that is neither 'cracked' (0) nor 'exhausted' (1) is a real failure (bad hardware
-        // backend, unsupported variant). Report it honestly instead of inventing a passphrase.
+        // An exit that is neither 'cracked' (0) nor 'exhausted' (1) is a real failure. The most common
+        // one is the graphics card being out of free memory (other GPU apps, or a stuck earlier run),
+        // which reads as 'Not enough allocatable device memory'. Name that cause; don't invent a match.
         s << QStringLiteral("if [ -z \"$PASS\" ] && [ \"$rc\" -ne 0 ] && [ \"$rc\" -ne 1 ]; then "
-                            "echo \"%1 hashcat couldn't run on this drive (rc=$rc) — the installed GPU backend may not "
-                            "support it. Use the 'against the drive' engine instead.\"; echo %2; exit 1; fi")
+                            "echo \"%1 hashcat couldn't run on the GPU (rc=$rc). This is usually the graphics card being "
+                            "low on free memory — close other GPU apps (browser, games) and retry, or use the 'against "
+                            "the drive' engine.\"; echo %2; exit 1; fi")
                  .arg(QLatin1String(kError), QLatin1String(kDone));
     }
 
@@ -408,7 +496,7 @@ QString extractScript(Format format, const QString &device)
         s << QStringLiteral("EX=$(find_tool %1) || { echo '%2 %1 is not installed'; echo %3; exit 1; }")
                  .arg(q(extractorName(format)), QLatin1String(kError), QLatin1String(kDone));
     }
-    s << QStringLiteral("ERR=$(\"$EX\" %1 2>&1 >%2)").arg(dev, hash);
+    s << extractToHash(format, dev, hash);
     s << QStringLiteral("[ -s %1 ] || { echo \"%2 couldn't get a crackable hash from this drive ($ERR). Its "
                         "encryption may be too new for the installed tools.\"; echo %3; exit 1; }")
              .arg(hash, QLatin1String(kError), QLatin1String(kDone));

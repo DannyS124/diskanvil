@@ -6,6 +6,7 @@
 #include "applog.h"
 #include "dialogs.h"
 #include "hostprocess.h"
+#include "passverify.h"
 #include "rescuestick.h"
 
 #include <QCheckBox>
@@ -22,13 +23,17 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QTimer>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QStackedWidget>
 #include <QVBoxLayout>
+
+#include <thread>
 
 #ifndef Q_OS_WIN
 #include <unistd.h>
@@ -59,11 +64,11 @@ QString engineName(Engine engine)
 {
     switch (engine) {
     case Engine::Hashcat:
-        return PassRecoverDialog::tr("Crack the header hash on the GPU — hashcat");
+        return PassRecoverDialog::tr("Graphics card — hashcat (GPU, fast)");
     case Engine::John:
         return PassRecoverDialog::tr("Crack the header hash — John the Ripper (CPU)");
     case Engine::Cryptsetup:
-        return PassRecoverDialog::tr("Try each guess against the drive (any encryption)");
+        return PassRecoverDialog::tr("Against the drive — cryptsetup (CPU, works on anything)");
     }
     return QString();
 }
@@ -86,8 +91,10 @@ QString attackName(Attack attack)
 bool PassRecoverDialog::possible(const QString &fsType)
 {
 #ifdef Q_OS_WIN
-    Q_UNUSED(fsType)
-    return false;
+    // On Windows there is no cryptsetup, so the built-in engine does the work in-process (the app
+    // runs as administrator, so it can read the drive). It covers LUKS and BitLocker; VeraCrypt
+    // still points to the Live USB until the built-in engine learns it.
+    return detect(fsType) == Format::Luks || detect(fsType) == Format::BitLocker;
 #else
     // Any encrypted format DiskAnvil knows. Reading the drive needs root, but the run escalates
     // itself (DiskAnvil Live's sudo, or pkexec on a PC), so a normal user can use it too.
@@ -102,6 +109,8 @@ PassRecoverDialog::PassRecoverDialog(const QString &device, const QString &fsTyp
     , m_own(new QCheckBox(tr("This drive is mine, or I have the owner's permission, and I'm allowed to recover its passphrase.")))
     , m_engine(new QComboBox)
     , m_attack(new QComboBox)
+    , m_cores(new QComboBox)
+    , m_coresRow(new QLabel(tr("CPU use:")))
     , m_note(new QLabel)
     , m_inputs(new QStackedWidget)
     , m_seeds(new QPlainTextEdit)
@@ -164,13 +173,17 @@ PassRecoverDialog::PassRecoverDialog(const QString &device, const QString &fsTyp
     m_inputs->addWidget(maskPage);
 
     auto *form = new QFormLayout;
+    m_form = form;
     form->addRow(tr("Format:"), new QLabel(formatName(m_format)));
     form->addRow(tr("How to try:"), m_engine);
     form->addRow(tr("What to try:"), m_attack);
-    // The cracking engine is always cryptsetup now (it tests passphrases straight against LUKS,
-    // BitLocker and VeraCrypt, with no external tools). Keep the combo for the code that reads it,
-    // but hide its row — there's nothing to choose. Hashcat/John live on only behind Show Hash.
-    form->setRowVisible(m_engine, false);
+    // How hard to work the processor. Default to Half so a recovery never pins every core and leaves
+    // the machine sluggish or hot; the person can dial it down to one core or up to all of them.
+    m_cores->addItem(tr("Gentle — one core"), int(passrecover::Cores::One));
+    m_cores->addItem(tr("Balanced — half the cores"), int(passrecover::Cores::Half));
+    m_cores->addItem(tr("Fast — all cores"), int(passrecover::Cores::All));
+    m_cores->setCurrentIndex(1);
+    form->addRow(m_coresRow, m_cores);
 
     m_resultBox = new QFrame;
     m_resultBox->setObjectName(QStringLiteral("resultBox"));
@@ -234,7 +247,7 @@ PassRecoverDialog::PassRecoverDialog(const QString &device, const QString &fsTyp
         "#glyph { font-size:26px; padding:2px 10px 2px 4px; }"
         "#output { background:#0d1117; color:#3fb950; border:1px solid #30363d; border-radius:6px;"
         " selection-background-color:#1f6feb; }"
-        "#note { color:palette(mid); }"
+        "#note { color:palette(window-text); }"
         "#resultBox { background:rgba(63,185,80,0.12); border:1px solid #3fb950; border-radius:6px; padding:6px; }"
         "#foundLabel { font-weight:bold; }"
         "#primary { font-weight:bold; }"));
@@ -245,9 +258,10 @@ PassRecoverDialog::PassRecoverDialog(const QString &device, const QString &fsTyp
         const bool on = m_own->isChecked();
         m_engine->setEnabled(on);
         m_attack->setEnabled(on);
+        m_cores->setEnabled(on);
         m_inputs->setEnabled(on);
-        m_start->setEnabled(on && !m_process);
-        m_showHash->setEnabled(on && !m_process);
+        m_start->setEnabled(on && !m_process && !m_builtinRunning);
+        m_showHash->setEnabled(on && !m_process && !m_builtinRunning);
     };
     connect(m_own, &QCheckBox::toggled, this, gate);
 
@@ -281,9 +295,20 @@ PassRecoverDialog::PassRecoverDialog(const QString &device, const QString &fsTyp
 
 PassRecoverDialog::~PassRecoverDialog()
 {
+    // Tell an in-process run to stop. The worker holds its own copy of this flag and a QPointer to
+    // the dialog, so it exits at the next guess and never touches a destroyed dialog.
+    if (m_cancel)
+        m_cancel->store(true);
     if (m_process) {
-        m_process->kill();
-        m_process->waitForFinished(2000);
+        // Detach and let it clean itself up when it exits; never block here. Blocking in the
+        // destructor (or letting ~QProcess block killing-and-waiting the root process under pkexec)
+        // is what froze the app on close. The script's own `timeout` guard bounds the work.
+        QProcess *p = m_process;
+        m_process = nullptr;
+        p->setParent(nullptr);
+        p->disconnect();
+        QObject::connect(p, &QProcess::finished, p, &QObject::deleteLater);
+        p->terminate();
     }
     QFile::remove(QLatin1String(kWords));
     QFile::remove(QLatin1String(kHash));
@@ -308,10 +333,20 @@ Attack PassRecoverDialog::currentAttack() const
 
 void PassRecoverDialog::rebuildEngines()
 {
-    // One engine now: cryptsetup tests each guess straight against the drive. It works on every
-    // format and cipher (LUKS1/2, BitLocker, VeraCrypt) with no external tools and no false matches.
     m_engine->clear();
-    m_engine->addItem(engineName(Engine::Cryptsetup), int(Engine::Cryptsetup));
+    // cryptsetup is the dependable default: it tests straight against the drive, needs no hash
+    // extraction, works on every format and cipher, and never reports a false match. The graphics-card
+    // engine is offered ONLY for BitLocker — the one format where it reliably cracks here. BitLocker
+    // uses PBKDF2 (fast, low GPU memory); LUKS2 is multi-lane Argon2, which hashcat's kernel runs but
+    // cannot actually verify (and whose memory defeats the GPU anyway), and VeraCrypt has no hashcat
+    // mode. So for everything but BitLocker, cryptsetup is the only engine offered.
+    const QVector<Engine> order = m_format == Format::BitLocker
+        ? QVector<Engine>{Engine::Cryptsetup, Engine::Hashcat}
+        : QVector<Engine>{Engine::Cryptsetup};
+    for (Engine e : order) {
+        if (supported(m_format, e))
+            m_engine->addItem(engineName(e), int(e));
+    }
     rebuildAttacks();
     updateInputs();
 }
@@ -336,12 +371,16 @@ void PassRecoverDialog::updateInputs()
     const Attack attack = currentAttack();
     m_inputs->setCurrentIndex(int(attack));
 
+    // The CPU-use choice only applies to the cryptsetup engine; the GPU engine ignores it.
+    if (m_form)
+        m_form->setRowVisible(m_cores, currentEngine() == Engine::Cryptsetup);
+
     QString note;
     switch (currentEngine()) {
     case Engine::Hashcat:
-        note = tr("Pulls the drive's key-slot hash out of its header and cracks that on the graphics card — far faster "
-                  "than trying the drive itself, and the usual way to do this. Needs a GPU backend; if there's none, "
-                  "pick John, or the last option. Modern LUKS2 (Argon2) is built to resist this — use the last option for it.");
+        note = tr("Pulls the drive's BitLocker hash out and cracks it on the graphics card (NVIDIA CUDA or AMD ROCm/"
+                  "OpenCL) — far faster than the CPU. Needs a working GPU driver and some free graphics memory; if the "
+                  "card is busy or low on memory it will say so — then close other GPU apps, or use the cryptsetup option.");
         break;
     case Engine::John:
         note = tr("Pulls the drive's key-slot hash out of its header and cracks that on the processor, with word lists "
@@ -349,8 +388,8 @@ void PassRecoverDialog::updateInputs()
         break;
     case Engine::Cryptsetup:
         note = tr("Tries each guess straight against the drive instead of cracking a hash. Works for every kind of "
-                  "encryption, LUKS2's Argon2 included, but only as fast as the drive unlocks — a guess or two a second — "
-                  "so keep the list short.");
+                  "encryption, LUKS2's Argon2 included, and spreads the guesses across the CPU cores you allow below. "
+                  "It's thorough and never reports a wrong match, but LUKS2 stays slow — best for a focused list.");
         break;
     }
     if (attack == Attack::Mask && currentEngine() == Engine::Cryptsetup)
@@ -435,8 +474,20 @@ void PassRecoverDialog::start()
     job.device = m_device;
     job.engine = currentEngine();
     job.attack = currentAttack();
+    job.cores = passrecover::Cores(m_cores->currentData().toInt());
     if (!prepareCandidates(job))
         return;
+
+    // Where the app can already read the drive itself (Windows runs as administrator), use the
+    // built-in engine in-process rather than a subprocess. It covers LUKS and BitLocker.
+    bool builtin = false;
+#ifdef Q_OS_WIN
+    builtin = (job.format == passrecover::Format::Luks || job.format == passrecover::Format::BitLocker);
+#endif
+    if (builtin) {
+        runBuiltin(job);
+        return;
+    }
 
     m_resultBox->setVisible(false);
     m_unlock->setVisible(false);
@@ -447,6 +498,7 @@ void PassRecoverDialog::start()
     m_showHash->setEnabled(false);
     m_engine->setEnabled(false);
     m_attack->setEnabled(false);
+    m_cores->setEnabled(false);
     m_inputs->setEnabled(false);
 
     const QStringList command = asRoot(script(job));
@@ -463,6 +515,13 @@ void PassRecoverDialog::start()
                 if (line.startsWith(QLatin1String(kTry)))
                     m_status->setText(tr("Trying… (%1 so far)").arg(line.mid(skip).trimmed()));
         }
+        // hashcat prints a status block on a timer; mirror its speed/progress on the status line so
+        // the GPU engine clearly looks alive rather than silent.
+        for (const QString &line : text.split(QLatin1Char('\n'))) {
+            const QString t = line.trimmed();
+            if (t.startsWith(QLatin1String("Speed.")) || t.startsWith(QLatin1String("Progress.")))
+                m_status->setText(tr("Cracking on the GPU… %1").arg(t.section(QLatin1Char(':'), 1).trimmed()));
+        }
         QString shown = text;
         // The found line is revealed on its own; don't echo the passphrase into the log.
         shown.remove(QRegularExpression(QStringLiteral("%1[^\n]*").arg(QLatin1String(kFound))));
@@ -478,6 +537,7 @@ void PassRecoverDialog::start()
         m_showHash->setEnabled(m_own->isChecked());
         m_engine->setEnabled(m_own->isChecked());
         m_attack->setEnabled(m_own->isChecked());
+    m_cores->setEnabled(m_own->isChecked());
         m_inputs->setEnabled(m_own->isChecked());
         qCInfo(lcOps) << "Recover a passphrase: engine run finished";
 
@@ -495,21 +555,97 @@ void PassRecoverDialog::start()
     m_process->start(command.first(), command.mid(1));
 }
 
+void PassRecoverDialog::runBuiltin(const passrecover::Job &job)
+{
+    m_resultBox->setVisible(false);
+    m_unlock->setVisible(false);
+    m_output->clear();
+    m_status->setText(tr("Trying…"));
+    m_start->setEnabled(false);
+    m_stop->setEnabled(true);
+    m_showHash->setEnabled(false);
+    m_engine->setEnabled(false);
+    m_attack->setEnabled(false);
+    m_cores->setEnabled(false);
+    m_inputs->setEnabled(false);
+
+    m_builtinRunning = true;
+    m_cancel = std::make_shared<std::atomic<bool>>(false);
+
+    const QString device = job.device;
+    const QString wordsPath = job.wordlistPath.isEmpty() ? QString::fromLatin1(passrecover::kWords) : job.wordlistPath;
+    auto cancel = m_cancel;
+    QPointer<PassRecoverDialog> self(this);
+
+    // Brute-force on a worker thread so the window stays responsive. Results are posted back to the
+    // UI thread through qApp (always alive); the QPointer guards against the dialog being gone by then.
+    std::thread([self, device, wordsPath, cancel] {
+        auto progress = [self](int n) {
+            QMetaObject::invokeMethod(qApp, [self, n] {
+                if (self)
+                    self->m_status->setText(PassRecoverDialog::tr("Trying… (%1 so far)").arg(n));
+            }, Qt::QueuedConnection);
+        };
+        bool usable = false;
+        QString error;
+        const QString pass = passverify::brute(device, wordsPath, *cancel, progress, &usable, &error);
+        QMetaObject::invokeMethod(qApp, [self, pass, usable, error] {
+            if (!self)
+                return;
+            self->m_builtinRunning = false;
+            self->m_cancel.reset();
+            const bool on = self->m_own->isChecked();
+            self->m_start->setEnabled(on);
+            self->m_stop->setEnabled(false);
+            self->m_showHash->setEnabled(on);
+            self->m_engine->setEnabled(on);
+            self->m_attack->setEnabled(on);
+            self->m_cores->setEnabled(on);
+            self->m_inputs->setEnabled(on);
+            if (!pass.isEmpty())
+                self->onFound(pass);
+            else if (!usable)
+                self->m_status->setText(redText(PassRecoverDialog::tr("Couldn't read this drive's encryption: %1").arg(error)));
+            else
+                self->m_status->setText(PassRecoverDialog::tr("No match — none of those worked. Try more guesses, a word list, or a pattern."));
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
 void PassRecoverDialog::stop()
 {
+    // Stop an in-process (builtin) run: the worker checks this between guesses and returns.
+    if (m_builtinRunning && m_cancel) {
+        m_cancel->store(true);
+        m_stop->setEnabled(false);
+        m_status->setText(tr("Stopping…"));
+        return;
+    }
     if (!m_process)
         return;
     QProcess *p = m_process;
     m_process = nullptr;
     p->disconnect(this);
-    p->kill();
-    p->waitForFinished(2000);
-    p->deleteLater();
+    // Detach it from the dialog so closing the dialog can't destroy it: ~QProcess would block the UI
+    // killing and waiting on the root process under pkexec. It lives on its own until it exits.
+    p->setParent(nullptr);
+    // Never block the UI waiting on the process: clean it up whenever it actually exits.
+    connect(p, &QProcess::finished, p, &QObject::deleteLater);
+    // Ask it to stop. The real work runs under pkexec, which is root-owned once started, so an
+    // unprivileged signal may not reach it — the inner `timeout` guard bounds it as a backstop,
+    // and the UI stays responsive either way.
+    p->terminate();
+    QTimer::singleShot(1500, p, [p] {
+        if (p->state() != QProcess::NotRunning)
+            p->kill();
+    });
+
     m_start->setEnabled(m_own->isChecked());
     m_stop->setEnabled(false);
     m_showHash->setEnabled(m_own->isChecked());
     m_engine->setEnabled(m_own->isChecked());
     m_attack->setEnabled(m_own->isChecked());
+    m_cores->setEnabled(m_own->isChecked());
     m_inputs->setEnabled(m_own->isChecked());
     m_status->setText(tr("Stopped."));
 }
@@ -522,7 +658,7 @@ void PassRecoverDialog::showHash()
     m_resultBox->setVisible(false);
     m_unlock->setVisible(false);
     m_output->clear();
-    m_status->setText(tr("Reading the hash from the drive…"));
+    m_status->setText(tr("Reading the hash from the drive… this can take up to a minute on a large drive."));
     m_start->setEnabled(false);
     m_showHash->setEnabled(false);
     m_stop->setEnabled(true);

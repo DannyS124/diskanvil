@@ -8,6 +8,7 @@
 #include "testkit.h"
 
 #include "../src/tools/passrecover.h"
+#include "../src/tools/passverify.h"
 
 #include <QSet>
 
@@ -115,7 +116,7 @@ void scriptTests()
     report(s.contains(QLatin1String("luks2john")) && s.contains(QLatin1String("--wordlist=")),
            QStringLiteral("passrecover: the John LUKS script extracts and runs a word list"));
     scriptFor(Format::BitLocker, Engine::John, Attack::Mask, QStringLiteral("?d?d?d?d?d?d"), &s);
-    report(s.contains(QLatin1String("bitlocker2john")) && s.contains(QLatin1String("--mask=")),
+    report(s.contains(QLatin1String("bitlocker2hashcat.py")) && s.contains(QLatin1String("--mask=")),
            QStringLiteral("passrecover: the John BitLocker mask script extracts and runs a mask"));
     scriptFor(Format::VeraCrypt, Engine::John, Attack::Wordlist, {}, &s);
     report(s.contains(QLatin1String("veracrypt2john")), QStringLiteral("passrecover: the John VeraCrypt script uses veracrypt2john"));
@@ -127,9 +128,9 @@ void scriptTests()
                && s.contains(QLatin1String("MODE=14600")) && s.contains(QLatin1String("/dev/sdz9"))
                && s.contains(QLatin1String("Version:")),
            QStringLiteral("passrecover: the hashcat LUKS script picks the extractor and mode by version"));
-    // BitLocker is a fixed mode 22100, extracted with bitlocker2john; mask uses -a 3.
+    // BitLocker is a fixed mode 22100, extracted with bitlocker2hashcat.py; mask uses -a 3.
     scriptFor(Format::BitLocker, Engine::Hashcat, Attack::Mask, QStringLiteral("?d?d?d?d?d?d"), &s);
-    report(s.contains(QLatin1String("MODE=22100")) && s.contains(QLatin1String("bitlocker2john"))
+    report(s.contains(QLatin1String("MODE=22100")) && s.contains(QLatin1String("bitlocker2hashcat.py"))
                && s.contains(QLatin1String("-a 3")),
            QStringLiteral("passrecover: the hashcat BitLocker mask script uses 22100 and -a 3"));
 }
@@ -154,8 +155,11 @@ void extractTests()
                && luks.contains(QLatin1String(kHashBegin)) && luks.contains(QLatin1String(kHashEnd))
                && luks.contains(QLatin1String("cat ")),
            QStringLiteral("passrecover: the LUKS extract script runs luks2john and prints the hash"));
-    report(extractScript(Format::BitLocker, QStringLiteral("/dev/sdz9")).contains(QLatin1String("bitlocker2john")),
-           QStringLiteral("passrecover: the BitLocker extract script uses bitlocker2john"));
+    const QString bl = extractScript(Format::BitLocker, QStringLiteral("/dev/sdz9"));
+    report(bl.contains(QLatin1String("bitlocker2hashcat.py")) && bl.contains(QLatin1String("'/dev/sdz9'"))
+               && !bl.contains(QLatin1String("-i '/dev/sdz9'"))
+               && bl.contains(QLatin1String("grep -a '[$]bitlocker[$][02][$]'")),
+           QStringLiteral("passrecover: the BitLocker extract runs bitlocker2hashcat.py and keeps MAC-verified $bitlocker$ lines"));
 
     const QString out = QStringLiteral("noise\nDISKANVIL-REC-HASH-BEGIN\n$luks$1$sha256$aes$xts-plain64$...\n"
                                        "DISKANVIL-REC-HASH-END\nDISKANVIL-REC-DONE\n");
@@ -169,6 +173,22 @@ void extractTests()
     report(!crackingHint(Format::VeraCrypt).isEmpty(), QStringLiteral("passrecover: VeraCrypt has a cracking hint"));
 }
 
+// The built-in (in-process) engine's BitLocker maths, checked against hashcat's own published test
+// vector for mode 22100 (its example password is "hashcat"). This needs no drive and no tools, so
+// it proves the stretch + AES-CCM path is correct wherever it runs - including the Windows build.
+void builtinBitlockerTests()
+{
+    const QString vec = QStringLiteral(
+        "$bitlocker$1$16$6f972989ddc209f1eccf07313a7266a2$1048576$12$3a33a8eaff5e6f81d907b591$60$"
+        "316b0f6d4cb445fb056f0e3e0633c413526ff4481bbf588917b70a4e8f8075f5ceb45958a800b42cb7ff9b7f5e17c6145bf8561ea86f52d3592059fb");
+    const passverify::Result good = passverify::bitlkTestHash(vec, QByteArray("hashcat"));
+    report(good.matched && good.usable,
+           QStringLiteral("passrecover: built-in engine cracks hashcat's BitLocker test vector"), good.error);
+    const passverify::Result bad = passverify::bitlkTestHash(vec, QByteArray("not-the-password"));
+    report(!bad.matched && bad.usable,
+           QStringLiteral("passrecover: built-in engine rejects a wrong BitLocker password (MAC check)"));
+}
+
 } // namespace
 
 void passrecoverTests()
@@ -180,4 +200,5 @@ void passrecoverTests()
     scriptTests();
     foundTests();
     extractTests();
+    builtinBitlockerTests();
 }

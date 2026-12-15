@@ -11,6 +11,7 @@
 #include "testkit.h"
 
 #include "../src/tools/passrecover.h"
+#include "../src/tools/passverify.h"
 
 #include <QFile>
 #include <QProcess>
@@ -40,6 +41,24 @@ bool makeLuks(const QString &path, const QString &pass, const QString &type)
     p.start(QStringLiteral("cryptsetup"),
             {QStringLiteral("luksFormat"), QStringLiteral("--type"), type, QStringLiteral("--pbkdf"), QStringLiteral("pbkdf2"),
              QStringLiteral("--pbkdf-force-iterations"), QStringLiteral("1000"), QStringLiteral("--batch-mode"), path, QStringLiteral("-")});
+    if (!p.waitForStarted(5000))
+        return false;
+    p.write(pass.toUtf8());
+    p.closeWriteChannel();
+    p.waitForFinished(60000);
+    return p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+}
+
+// Like makeLuks but with the exact cryptsetup arguments given, so a test can pick the version,
+// cipher and KDF (Argon2, aes-xts, ...). The path and the stdin passphrase marker are appended.
+bool makeLuksRaw(const QString &path, const QString &pass, const QStringList &args)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly) || !f.resize(32ll * 1024 * 1024))
+        return false;
+    f.close();
+    QProcess p;
+    p.start(QStringLiteral("cryptsetup"), args + QStringList{path, QStringLiteral("-")});
     if (!p.waitForStarted(5000))
         return false;
     p.write(pass.toUtf8());
@@ -101,11 +120,87 @@ void recoverLiveTests()
     }
     report(true, QStringLiteral("recover-live: made a LUKS2 test container"));
 
+    // 0. The built-in engine (passverify): our own in-process check, no cryptsetup and no kernel, so
+    // it is what makes recovery work on Windows. It must crack the same containers and never report a
+    // wrong passphrase. Argon2 is the case hashcat can't crack - the whole reason for this engine.
+    {
+        passverify::Result good = passverify::luksTest(img, QByteArray("banana"));
+        report(good.matched, QStringLiteral("recover-live: built-in engine cracks LUKS2 (pbkdf2)"), good.error);
+        passverify::Result bad = passverify::luksTest(img, QByteArray("definitely-wrong"));
+        report(!bad.matched && bad.usable,
+               QStringLiteral("recover-live: built-in engine rejects a wrong passphrase (no false positive)"), bad.error);
+
+        const QString argon = dir.filePath(QStringLiteral("luks2-argon.img"));
+        if (makeLuksRaw(argon, QStringLiteral("banana"),
+                        {QStringLiteral("luksFormat"), QStringLiteral("--type"), QStringLiteral("luks2"),
+                         QStringLiteral("--pbkdf"), QStringLiteral("argon2id"), QStringLiteral("--pbkdf-memory"),
+                         QStringLiteral("65536"), QStringLiteral("--pbkdf-force-iterations"), QStringLiteral("4"),
+                         QStringLiteral("--pbkdf-parallel"), QStringLiteral("4"), QStringLiteral("--batch-mode")})) {
+            report(passverify::luksTest(argon, QByteArray("banana")).matched,
+                   QStringLiteral("recover-live: built-in engine cracks LUKS2 Argon2id, multi-lane (hashcat can't)"));
+        }
+
+        const QString l1 = dir.filePath(QStringLiteral("luks1-xts.img"));
+        if (makeLuksRaw(l1, QStringLiteral("banana"),
+                        {QStringLiteral("luksFormat"), QStringLiteral("--type"), QStringLiteral("luks1"),
+                         QStringLiteral("--cipher"), QStringLiteral("aes-xts-plain64"), QStringLiteral("--hash"),
+                         QStringLiteral("sha256"), QStringLiteral("--pbkdf-force-iterations"), QStringLiteral("1000"),
+                         QStringLiteral("--batch-mode")})) {
+            report(passverify::luksTest(l1, QByteArray("banana")).matched,
+                   QStringLiteral("recover-live: built-in engine cracks LUKS1 (aes-xts)"));
+        }
+
+        // The brute driver the app calls: find the passphrase among a list of guesses.
+        const QString wlpath = dir.filePath(QStringLiteral("pv-words.txt"));
+        QFile w(wlpath);
+        if (w.open(QIODevice::WriteOnly)) {
+            w.write("apple\ncherry\nbanana\ndurian\n");
+            w.close();
+        }
+        std::atomic<bool> cancel{false};
+        bool usable = false;
+        QString err;
+        const QString hit = passverify::brute(img, wlpath, cancel, nullptr, &usable, &err);
+        report(hit == QStringLiteral("banana"),
+               QStringLiteral("recover-live: built-in engine brute-forces a LUKS2 word list"), err);
+
+        // The base-offset read path, which is how the engine reads a partition inside a whole
+        // physical drive on Windows: put the LUKS2 container 1 MiB in and crack it via "<path>|<off>".
+        const QString padded = dir.filePath(QStringLiteral("luks-at-offset.img"));
+        QFile src(img);
+        QFile dst(padded);
+        if (src.open(QIODevice::ReadOnly) && dst.open(QIODevice::WriteOnly)) {
+            dst.write(QByteArray(1024 * 1024, '\0'));
+            dst.write(src.readAll());
+            dst.close();
+            src.close();
+            const QString withBase = padded + QStringLiteral("|1048576");
+            report(passverify::luksTest(withBase, QByteArray("banana")).matched,
+                   QStringLiteral("recover-live: built-in engine reads a container at a byte offset (Windows whole-disk path)"));
+        }
+    }
+
     // 1. cryptsetup engine finds the passphrase from a word list that contains it.
     writeWords({QStringLiteral("apple"), QStringLiteral("cherry"), QStringLiteral("banana"), QStringLiteral("durian")});
     QString outp = runScript(script(luksJob(img, Engine::Cryptsetup, Attack::Wordlist)));
     report(foundPassphrase(outp) == QStringLiteral("banana"),
            QStringLiteral("recover-live: cryptsetup finds the passphrase in a word list"), outp.right(120));
+
+    // 1b. a word list at the person's own path (not the scratch file) is used, not ignored.
+    {
+        const QString custom = dir.filePath(QStringLiteral("my-words.txt"));
+        QFile f{custom};
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write("one\ntwo\nbanana\nthree\n");
+            f.close();
+        }
+        Job j = luksJob(img, Engine::Cryptsetup, Attack::Wordlist);
+        j.wordlistPath = custom; // a path other than kWords
+        QFile::remove(QLatin1String(kWords)); // prove it isn't secretly reading the scratch file
+        outp = runScript(script(j));
+        report(foundPassphrase(outp) == QStringLiteral("banana"),
+               QStringLiteral("recover-live: a custom word-list path is read (not just the built-in file)"), outp.right(120));
+    }
 
     // 2. and reports none when it isn't there.
     writeWords({QStringLiteral("apple"), QStringLiteral("cherry"), QStringLiteral("durian")});

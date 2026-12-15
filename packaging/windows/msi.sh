@@ -26,5 +26,5 @@ cp "$msi/art/banner.bmp" "$msi/ext/ui/bitmaps/bannrbmp.bmp"
 wixl -a x64 --extdir "$msi/ext" --ext ui -D Version="$version" -D Win64=yes -D Source="$work/DiskAnvil" \
     -D Icon="$root/data/windows/diskanvil.ico" \
     "$root/packaging/windows/diskanvil.wxs" "$root/packaging/windows/installer-ui.wxs" "$msi/files.wxs" \
-    -o "$work/DiskAnvil-$version.msi"
-echo "==> $work/DiskAnvil-$version.msi"
+    -o "$work/diskanvilsetup-$version.msi"
+echo "==> $work/diskanvilsetup-$version.msi"

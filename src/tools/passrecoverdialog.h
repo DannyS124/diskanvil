@@ -10,10 +10,14 @@
 
 #include <QDialog>
 
+#include <atomic>
+#include <memory>
+
 #include "passrecover.h"
 
 class QCheckBox;
 class QComboBox;
+class QFormLayout;
 class QFrame;
 class QLabel;
 class QLineEdit;
@@ -45,6 +49,10 @@ private:
     void rebuildAttacks();
     void updateInputs();
     void start();
+    // The in-process engine (passverify): used where the app already has the rights to read the
+    // drive (Windows, where it runs as administrator). No subprocess; it brute-forces in a worker
+    // thread. The cancel flag stops it, and progress comes back to the UI thread.
+    void runBuiltin(const passrecover::Job &job);
     void stop();
     void showHash();
     void presentHash(const QString &hash);
@@ -62,6 +70,9 @@ private:
     QCheckBox *m_own;
     QComboBox *m_engine;
     QComboBox *m_attack;
+    QComboBox *m_cores;        // how hard to work the CPU (cryptsetup engine)
+    QLabel *m_coresRow;        // the "CPU use" label, hidden with the combo for the GPU engine
+    QFormLayout *m_form = nullptr; // kept so the CPU-use row can be shown/hidden per engine
     QLabel *m_note;
     QStackedWidget *m_inputs;
     QPlainTextEdit *m_seeds;   // Variants
@@ -80,4 +91,6 @@ private:
     QPushButton *m_unlock;
     QPushButton *m_close;
     QProcess *m_process = nullptr;
+    std::shared_ptr<std::atomic<bool>> m_cancel; // set true to stop an in-process (builtin) run
+    bool m_builtinRunning = false;
 };

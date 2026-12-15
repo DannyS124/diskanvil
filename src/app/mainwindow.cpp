@@ -570,7 +570,26 @@ void MainWindow::createActions()
         if (!v)
             return;
         const QString path = v->objectPath;
-        PassRecoverDialog dialog(v->device, v->fsType, volumeTitle(*v), this);
+        // The built-in engine reads the raw drive. On Windows a locked volume often has no drive
+        // letter, and the per-volume device path is unreliable; the route that works (and that
+        // forensic tools use) is to open the whole physical drive and read at the partition's byte
+        // offset. So pass "\\.\PhysicalDriveN|<offset>" - the N comes from objectPath's HarddiskN,
+        // the offset is the partition start. On Linux v->device (/dev/sdaN) is the readable node and
+        // is what the cryptsetup engine needs.
+#ifdef Q_OS_WIN
+        QString readPath = v->objectPath;
+        const int hd = v->objectPath.indexOf(QStringLiteral("Harddisk"));
+        if (hd >= 0) {
+            bool ok = false;
+            const int disk = v->objectPath.mid(hd + 8).section(QLatin1Char('\\'), 0, 0).toInt(&ok);
+            if (ok)
+                readPath = QStringLiteral("\\\\.\\PhysicalDrive%1").arg(disk);
+        }
+        readPath += QStringLiteral("|%1").arg(v->offset);
+#else
+        const QString readPath = v->device;
+#endif
+        PassRecoverDialog dialog(readPath, v->fsType, volumeTitle(*v), this);
         if (dialog.exec() != QDialog::Accepted || dialog.passphrase().isEmpty())
             return;
         // Accepted means the person found the passphrase and chose "Unlock Now".

@@ -45,7 +45,7 @@ Everything is on the [Releases page](https://github.com/DannyS124/diskanvil/rele
 |---|---|---|
 | Arch | the PKGBUILD in this repository | see [Arch](#arch) below |
 | Other Linux | `DiskAnvil-x86_64.AppImage` or `DiskAnvil-x86_64.flatpak` | a .deb can be built too, see [Other distros](#other-distros) |
-| Windows 10 and 11 | `DiskAnvil-<version>.msi` | or the .zip, which runs without installing. See [Windows](#windows) |
+| Windows 10 and 11 | `diskanvilsetup-<version>.exe` | or the .zip, which runs without installing. See [Windows](#windows) |
 | A PC that won't start | `diskanvil-live-<version>.iso` | the rescue stick, see [DiskAnvil Live](#diskanvil-live) |
 
 ## What it does
@@ -200,8 +200,8 @@ the ones it can use (Arch names):
 ### Windows
 DiskAnvil runs on 64-bit Windows 10 and 11 (I test it on 11). Each release has two downloads:
 
-- `DiskAnvil-<version>.msi` installs it like any other program, with a Start menu entry and an optional desktop
-  shortcut. Settings → Apps removes it, and a newer .msi replaces an older one.
+- `diskanvilsetup-<version>.exe` installs it like any other program, with a Start menu entry and an optional desktop
+  shortcut. Settings → Apps removes it, and a newer setup replaces an older one.
 - `DiskAnvil-<version>-windows.zip` runs without installing: unpack it anywhere and start `diskanvil.exe`.
 
 The installer isn't signed yet, so Windows warns you: SmartScreen says "Windows protected your PC" (click More info,
@@ -307,7 +307,7 @@ Help → Check for Updates tells you when there's a new version. On Arch you don
 cd diskanvil && git pull
 cd packaging/arch && makepkg -si
 ```
-On Windows, run the new .msi. It replaces the old version and keeps your settings.
+On Windows, run the new setup.exe. It replaces the old version and keeps your settings.
 
 ## Building
 

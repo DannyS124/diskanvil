@@ -4,7 +4,7 @@
 # same version (aqtinstall, in a Python venv). Everything downloaded goes in one work folder.
 #   packaging/windows/build.sh [work folder, default ~/.cache/diskanvil-windows]
 # Ends with the program and everything it needs in <work>/DiskAnvil, zipped next to it, and with
-# msitools there, DiskAnvil-<version>.msi to install it (msi.sh).
+# msitools there, diskanvilsetup-<version>.msi to install it (msi.sh).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(realpath -m "${1:-${DISKANVIL_WINDOWS_WORK:-$HOME/.cache/diskanvil-windows}}")
@@ -40,7 +40,8 @@ cp "$root/LICENSE" "$work/DiskAnvil/LICENSE.txt"
 python3 -I "$root/packaging/windows/icons.py" "$root/rescue/icons/DiskAnvil-Live" "$work/DiskAnvil/icons"
 (cd "$work" && rm -f "DiskAnvil-$version-windows.zip" && python3 -m zipfile -c "DiskAnvil-$version-windows.zip" DiskAnvil)
 echo "==> $work/DiskAnvil-$version-windows.zip"
-# The installer too, when msitools is here.
-if command -v wixl >/dev/null; then
-    "$root/packaging/windows/msi.sh" "$work"
+# The installer too (diskanvilsetup-<version>.exe, with a components page), when wine is here:
+# Inno Setup's compiler runs under it. See inno.sh. (The old msi.sh is kept but no longer used.)
+if command -v wine >/dev/null; then
+    "$root/packaging/windows/inno.sh" "$work"
 fi

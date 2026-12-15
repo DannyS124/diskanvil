@@ -28,6 +28,11 @@ enum class Format { None, Luks, VeraCrypt, BitLocker };
 enum class Engine { Cryptsetup, John, Hashcat };
 enum class Attack { Variants, Wordlist, Mask };
 
+// How much of the processor the cryptsetup engine is allowed to use. One keeps the machine cool and
+// responsive; Half is a safe middle; All is fastest but runs every core flat out. Argon2's memory
+// cost caps the real worker count on top of this so a parallel run can't exhaust RAM.
+enum class Cores { One, Half, All };
+
 // Markers the script prints on its own line, read back by the dialog.
 inline constexpr char kStart[] = "DISKANVIL-REC-START";
 inline constexpr char kTry[] = "DISKANVIL-REC-TRY"; // followed by a running count
@@ -71,6 +76,7 @@ struct Job {
     Attack attack = Attack::Variants;
     QString wordlistPath;           // candidates on disk (Variants and Wordlist, and expanded masks)
     QString mask;                   // engine-native mask string (John/hashcat Mask attack)
+    Cores cores = Cores::Half;      // how hard the cryptsetup engine may work the processor
 };
 
 // The whole run as one bash script, to run as root; it prints the markers above.
