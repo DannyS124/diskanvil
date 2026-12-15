@@ -56,6 +56,8 @@ Everything is on the [Releases page](https://github.com/DannyS124/diskanvil/rele
 - <img src="docs/icons/resize.svg" width="22" height="22" align="top" alt="">&nbsp; **Partitions**: create, delete, resize and rename them, set their type and flags, make new GPT or MBR tables
 - <img src="docs/icons/mount.svg" width="22" height="22" align="top" alt="">&nbsp; **Mount, unmount and safely remove**, or have a drive mount every time the PC starts
 - <img src="docs/icons/lock.svg" width="22" height="22" align="top" alt="">&nbsp; **Encryption**: unlock and lock LUKS, BitLocker and VeraCrypt (PIM, keyfiles, hidden and system volumes), change a LUKS passphrase or BitLocker password, and keep a backup of a LUKS header in case it gets damaged
+- <img src="docs/icons/lock.svg" width="22" height="22" align="top" alt="">&nbsp; **Recover a forgotten passphrase** for a drive that's yours: try the passwords you half-remember (and near-misses of each), a word list, or a pattern, against LUKS, BitLocker or VeraCrypt. The drive is only read and nothing leaves the computer — it finds a weak or half-remembered passphrase, not a strong one. Works on Windows, Linux and DiskAnvil Live
+- <img src="docs/icons/lock.svg" width="22" height="22" align="top" alt="">&nbsp; **Remove encryption** from a drive of yours while keeping your files: LUKS on Linux, BitLocker on Windows
 - <img src="docs/icons/disc.svg" width="22" height="22" align="top" alt="">&nbsp; **Disk images**: open .iso and .img files like a drive
 - <img src="docs/icons/raid.svg" width="22" height="22" align="top" alt="">&nbsp; **NAS drives, RAID, LVM and Windows dynamic disks**: shown with their status, and opened read-only so their files can be copied off
 - <img src="docs/icons/format.svg" width="22" height="22" align="top" alt="">&nbsp; **Format as an SD Card**, using the SD Association's own layout for the card's size, which cameras expect
@@ -284,6 +286,10 @@ so nothing on it can hide.
 
 **Save what's left on a dying drive?** Rescue Copy it to an image file or another drive, then work on the copy,
 never the dying drive.
+
+**Get into my own drive when I've forgotten the passphrase?** Right-click the locked drive → Recover a Forgotten
+Passphrase. Tick that it's yours, then try the passwords you half-remember, a word list, or a pattern. It only reads
+the drive and nothing leaves the computer, so it can find a weak or half-remembered passphrase, not break a strong one.
 
 The built-in Help (F1) covers everything else, step by step.
 

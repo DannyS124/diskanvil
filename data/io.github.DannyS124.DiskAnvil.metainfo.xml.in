@@ -59,13 +59,17 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
-    <release version="0.5.5" date="2026-12-14">
+    <release version="0.5.5" date="2026-12-15">
       <description>
         <p>Recover a Forgotten Passphrase: for someone shut out of their own encrypted drive (LUKS, VeraCrypt or
-        BitLocker), it tries candidate passphrases — guesses you half-remember, a word list, or a pattern — with
-        cryptsetup, John the Ripper or hashcat. The drive is only read, and nothing leaves the computer.</p>
+        BitLocker), it tries candidate passphrases — guesses you half-remember, a word list (the built-in rockyou, or
+        your own), or a pattern. It works on Windows too, through DiskAnvil's own built-in engine, as well as on Linux
+        and DiskAnvil Live. The drive is only read, nothing leaves the computer, and Stop ends the run at once.</p>
+        <p>Remove Encryption: turn a drive of yours back into a plain, unencrypted one while keeping your files —
+        LUKS on Linux, BitLocker on Windows.</p>
         <p>Optional Components: one place to install just the extra programs you want (for recovery, trying to start
-        a drive, and more) through your system's package manager.</p>
+        a drive, and more) through your system's package manager, and a Windows installer that lets you pick which
+        parts to install.</p>
       </description>
     </release>
     <release version="0.5.4" date="2026-12-10">

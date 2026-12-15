@@ -51,7 +51,8 @@ programs under them, and at the top whether Secure Boot is on, whether there's i
 and how many drives it found.
 
 Drives and Partitions   DiskAnvil: partitions, health, wipe, back up, clone, rescue a
-                        failing drive, recover lost partitions
+                        failing drive, recover lost partitions, unlock encrypted drives
+                        and recover a forgotten passphrase on one that's yours
 Get Files Back          Find Lost Files: deleted files, or files off a formatted or
                         damaged drive, with previews (PhotoRec is in the start menu too)
 Find Lost Partitions    TestDisk: lost partitions and broken boot sectors

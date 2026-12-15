@@ -91,6 +91,19 @@ will show up under /mnt.</p>
 later, right-click it and Unlock, then Mount. Lock it when you're done. The lock drawn on it in the map does the same with
 one click. A BitLocker drive from Windows unlocks the same way, with its password or its 48-digit recovery key. Only
 Windows can change a BitLocker password (DiskAnvil for Windows does it).</p>
+<p><b>Recover a forgotten passphrase:</b> for a drive that's yours but you can't remember the passphrase to —
+right-click the locked drive and Recover a Forgotten Passphrase. Tick that it's yours, then try passphrases you
+half-remember (it also tries near-misses of each — capitals, a digit or symbol on the end, letter-for-symbol swaps),
+a word list of your own or the built-in common one (rockyou), or a simple pattern. It handles LUKS, VeraCrypt and
+BitLocker. The drive is only ever read, never changed, and nothing leaves the computer — so it can find a weak or
+half-remembered passphrase, not break a strong one. Stop ends it at once. On Windows DiskAnvil does the work itself
+(run it as administrator); on Linux and DiskAnvil Live it asks for the admin password (or just runs, on the Live
+stick). "Show the hash" copies the drive's hash out so you can try it on a faster machine with your own tools if you
+prefer.</p>
+<p><b>Remove encryption from a drive:</b> to turn a drive of yours back into a plain, unencrypted one while keeping
+your files — right-click it and Remove Encryption. On Linux this decrypts a LUKS drive in place (it must be locked);
+on Windows it turns BitLocker off with Windows' own tool (the drive must be unlocked). It rewrites the whole drive, so
+it is slow and must not be interrupted — back up first.</p>
 <p><b>Open an ISO or disk image:</b> File → Open Disk Image (Ctrl+O). It shows up as a disk you can mount
 and browse. Close it from the disk's right-click menu.</p>
 <p><b>Is my drive OK?</b> The dot on each disk shows its health: green is fine, orange means it's wearing
