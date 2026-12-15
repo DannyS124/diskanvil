@@ -19,6 +19,7 @@ class QPlainTextEdit;
 class QProcess;
 class QProgressBar;
 class QPushButton;
+class QTimer;
 
 class DecryptDialog : public QDialog
 {
@@ -36,15 +37,21 @@ protected:
 
 private:
     void start();
+#ifdef Q_OS_WIN
+    void startWin();  // BitLocker via manage-bde -off, then poll -status for progress
+    void pollWin();
+#endif
 
     QString m_device;
 
     QCheckBox *m_confirm;
-    QLineEdit *m_pass;
+    QLabel *m_passRow = nullptr;
+    QLineEdit *m_pass = nullptr;
     QProgressBar *m_progress;
     QLabel *m_status;
     QPlainTextEdit *m_log;
     QPushButton *m_start;
     QPushButton *m_close;
     QProcess *m_process = nullptr;
+    QTimer *m_poll = nullptr;
 };

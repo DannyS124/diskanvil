@@ -15,6 +15,7 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #ifndef Q_OS_WIN
@@ -42,8 +43,7 @@ QStringList asRoot(const QString &script)
 bool DecryptDialog::possible(const QString &fsType)
 {
 #ifdef Q_OS_WIN
-    Q_UNUSED(fsType)
-    return false; // BitLocker is removed with Windows' own "Turn off BitLocker".
+    return decryptvol::possibleBitLocker(fsType); // BitLocker, via Windows' own manage-bde -off
 #else
     return decryptvol::possible(fsType);
 #endif
@@ -62,6 +62,16 @@ DecryptDialog::DecryptDialog(const QString &device, const QString &fsType, const
     heading->setFont(f);
     layout->addWidget(heading);
 
+#ifdef Q_OS_WIN
+    auto *blurb = new QLabel(
+        tr("This turns off BitLocker and keeps your files, using Windows' own decryption. It is only "
+           "for a drive that is yours and that you no longer want encrypted.\n\n"
+           "• The drive must be unlocked (it has a drive letter).\n"
+           "• It rewrites the whole drive, so it can take a long time; it runs in the background and "
+           "you can keep using the drive.\n"
+           "• Do not unplug the drive or power off while it runs."),
+        this);
+#else
     auto *blurb = new QLabel(
         tr("This turns the drive back into a plain, unencrypted drive and keeps your files. It is "
            "only for a drive that is yours and that you no longer want encrypted.\n\n"
@@ -70,17 +80,23 @@ DecryptDialog::DecryptDialog(const QString &device, const QString &fsType, const
            "• Back up anything important first — if it is interrupted the drive can be left "
            "half-converted."),
         this);
+#endif
     blurb->setWordWrap(true);
     layout->addWidget(blurb);
 
     m_confirm = new QCheckBox(tr("This drive is mine, I have a backup, and I understand it can't be undone."), this);
     layout->addWidget(m_confirm);
 
-    auto *passRow = new QLabel(tr("Current passphrase:"), this);
-    layout->addWidget(passRow);
+    m_passRow = new QLabel(tr("Current passphrase:"), this);
+    layout->addWidget(m_passRow);
     m_pass = new QLineEdit(this);
     m_pass->setEchoMode(QLineEdit::Password);
     layout->addWidget(m_pass);
+#ifdef Q_OS_WIN
+    // BitLocker's decrypt needs no passphrase - the drive is already unlocked.
+    m_passRow->setVisible(false);
+    m_pass->setVisible(false);
+#endif
 
     m_progress = new QProgressBar(this);
     m_progress->setRange(0, 100);
@@ -111,6 +127,8 @@ DecryptDialog::DecryptDialog(const QString &device, const QString &fsType, const
 
 DecryptDialog::~DecryptDialog()
 {
+    if (m_poll)
+        m_poll->stop(); // stop polling; on Windows the decryption keeps running in the background
     if (m_process) {
         // Don't block, and don't kill it: a half-done decrypt is the worst outcome. Detach and let
         // it run to the end; it reports to no one once the dialog is gone, which is fine.
@@ -131,6 +149,10 @@ void DecryptDialog::start()
 {
     if (!m_confirm->isChecked() || m_process)
         return;
+#ifdef Q_OS_WIN
+    startWin();
+    return;
+#else
     if (m_pass->text().isEmpty()) {
         m_status->setText(tr("Enter the drive's current passphrase first."));
         return;
@@ -191,4 +213,85 @@ void DecryptDialog::start()
         // Hand cryptsetup the passphrase the way an interactive prompt would receive it.
         m_process->write(m_pass->text().toUtf8() + '\n');
     }
+#endif
 }
+
+#ifdef Q_OS_WIN
+void DecryptDialog::startWin()
+{
+    m_start->setEnabled(false);
+    m_confirm->setEnabled(false);
+    m_progress->setVisible(true);
+    m_progress->setRange(0, 0); // busy until the first status comes back
+    m_log->setVisible(true);
+    m_log->clear();
+    m_status->setText(tr("Starting BitLocker decryption…"));
+
+    // manage-bde -off starts the decryption and returns at once; it runs in the background. The app
+    // runs with administrator rights (the recovery feature needs them), so no prompt appears here.
+    m_process = new QProcess(this);
+    m_process->setProcessChannelMode(QProcess::MergedChannels);
+    connect(m_process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
+        const QString out = QString::fromLocal8Bit(m_process->readAll());
+        if (!out.trimmed().isEmpty())
+            m_log->appendPlainText(out.trimmed());
+        m_process->deleteLater();
+        m_process = nullptr;
+        if (code != 0) {
+            // manage-bde prints the reason (not administrator, drive locked, TPM, ...). Show it.
+            QString why = out.trimmed();
+            if (why.isEmpty())
+                why = tr("manage-bde could not start (exit %1)").arg(code);
+            m_progress->setVisible(false);
+            m_status->setText(tr("Couldn't start decryption: %1").arg(why));
+            m_confirm->setEnabled(true);
+            m_start->setEnabled(m_confirm->isChecked());
+            return;
+        }
+        m_status->setText(tr("Removing encryption… this runs in the background and can take a long time."));
+        // Poll the status so the bar moves and we can tell when it is finished.
+        if (!m_poll) {
+            m_poll = new QTimer(this);
+            m_poll->setInterval(3000);
+            connect(m_poll, &QTimer::timeout, this, &DecryptDialog::pollWin);
+        }
+        m_poll->start();
+        pollWin();
+    });
+
+    const QStringList off = decryptvol::winOffCommand(m_device);
+    m_process->start(off.constFirst(), off.mid(1));
+}
+
+void DecryptDialog::pollWin()
+{
+    // One short-lived `manage-bde -status` read per tick; don't stack them if one is slow.
+    if (m_process)
+        return;
+    m_process = new QProcess(this);
+    m_process->setProcessChannelMode(QProcess::MergedChannels);
+    connect(m_process, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
+        const QString out = QString::fromLocal8Bit(m_process->readAll());
+        m_process->deleteLater();
+        m_process = nullptr;
+        const int pct = decryptvol::winDecryptProgress(out);
+        if (pct >= 0) {
+            if (m_progress->maximum() == 0)
+                m_progress->setRange(0, 100);
+            m_progress->setValue(pct);
+            m_status->setText(tr("Removing encryption… %1%").arg(pct));
+        }
+        if (decryptvol::winFullyDecrypted(out)) {
+            if (m_poll)
+                m_poll->stop();
+            m_progress->setRange(0, 100);
+            m_progress->setValue(100);
+            m_status->setText(tr("Done — BitLocker is off and the drive is no longer encrypted."));
+            m_start->setVisible(false);
+            m_close->setText(tr("Close"));
+        }
+    });
+    const QStringList st = decryptvol::winStatusCommand(m_device);
+    m_process->start(st.constFirst(), st.mid(1));
+}
+#endif

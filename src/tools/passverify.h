@@ -49,7 +49,14 @@ Result bitlkTest(const QString &path, const QByteArray &passphrase);
 // makes the MAC verify. `usable` is false if the string could not be parsed.
 Result bitlkTestHash(const QString &hash, const QByteArray &passphrase);
 
-// Test one passphrase against whatever `path` holds (LUKS or BitLocker), dispatching on detect().
+// Test one passphrase against the VeraCrypt/TrueCrypt volume at `path`. Reads only. VeraCrypt has no
+// signature in the clear, so this derives the header key (PBKDF2 over the salt, trying each hash),
+// AES-256-XTS-decrypts the header and checks the "VERA"/"TRUE" magic and its CRC-32s. Only AES
+// volumes are covered (OpenSSL has no Serpent/Twofish); `matched` stays false for a cascade.
+Result veraTest(const QString &path, const QByteArray &passphrase);
+
+// Test one passphrase against whatever `path` holds (LUKS, BitLocker, or - when it has no LUKS or
+// BitLocker signature - VeraCrypt), dispatching on detect().
 Result test(const QString &path, const QByteArray &passphrase);
 
 // Try every line of the file at `wordlistPath` against the drive at `path`, one per line, until one

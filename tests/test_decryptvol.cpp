@@ -35,4 +35,38 @@ void decryptvolTests()
            QStringLiteral("decryptvol: 100% is read"));
     report(progressPercent(QStringLiteral("no number here")) == -1,
            QStringLiteral("decryptvol: a line with no percentage gives -1"));
+
+    // --- Windows BitLocker (manage-bde) path. Pure text, so it runs on Linux too. ---
+    report(possibleBitLocker(QStringLiteral("BitLocker")),
+           QStringLiteral("decryptvol: a BitLocker volume can be decrypted on Windows"));
+    report(!possibleBitLocker(QStringLiteral("crypto_LUKS")),
+           QStringLiteral("decryptvol: LUKS is not the BitLocker path"));
+
+    report(winOffCommand(QStringLiteral("D:")) == QStringList({QStringLiteral("manage-bde"), QStringLiteral("-off"), QStringLiteral("D:")}),
+           QStringLiteral("decryptvol: the off command is manage-bde -off <drive>"));
+    report(winStatusCommand(QStringLiteral("D:")).contains(QStringLiteral("-status")),
+           QStringLiteral("decryptvol: the status command is manage-bde -status <drive>"));
+
+    // A real manage-bde -status block, mid-decryption and when finished.
+    const QString mid = QStringLiteral(
+        "Volume D: [Data]\n    Conversion Status:    Decryption in Progress\n"
+        "    Percentage Encrypted: 57.2%\n    Lock Status:          Unlocked\n");
+    const QString done = QStringLiteral(
+        "Volume D: [Data]\n    Conversion Status:    Fully Decrypted\n"
+        "    Percentage Encrypted: 0.0%\n");
+    report(winDecryptProgress(mid) == 43,
+           QStringLiteral("decryptvol: 57.2% still encrypted reads as 43% decrypted"));
+    report(winDecryptProgress(done) == 100,
+           QStringLiteral("decryptvol: 0% encrypted reads as 100% decrypted"));
+    report(winDecryptProgress(QStringLiteral("no percentage line")) == -1,
+           QStringLiteral("decryptvol: no percentage line gives -1"));
+    report(!winFullyDecrypted(mid), QStringLiteral("decryptvol: decryption in progress is not finished"));
+    report(winFullyDecrypted(done), QStringLiteral("decryptvol: Fully Decrypted is recognised as finished"));
+
+    report(driveLetterOf(QStringLiteral("D:\\")) == QStringLiteral("D:"),
+           QStringLiteral("decryptvol: a D:\\ mount point becomes the drive letter D:"));
+    report(driveLetterOf(QStringLiteral("e:/")) == QStringLiteral("E:"),
+           QStringLiteral("decryptvol: a drive letter is upper-cased"));
+    report(driveLetterOf(QStringLiteral("/mnt/data")).isEmpty(),
+           QStringLiteral("decryptvol: a non-letter mount point yields no drive letter"));
 }

@@ -11,6 +11,7 @@
 #include "../src/tools/passverify.h"
 
 #include <QSet>
+#include <QTemporaryFile>
 
 using namespace passrecover;
 
@@ -189,6 +190,33 @@ void builtinBitlockerTests()
            QStringLiteral("passrecover: built-in engine rejects a wrong BitLocker password (MAC check)"));
 }
 
+void builtinVeracryptTests()
+{
+    // The real 512-byte header of a VeraCrypt AES/SHA-512 volume whose passphrase is "banana"
+    // (created once with veracrypt --create, then captured). This keeps the test self-contained, so
+    // it runs in CI and on Windows without the veracrypt tool present.
+    const QByteArray header = QByteArray::fromBase64(QByteArray(
+        "pfvhreawgVxW9A8FLtC5bYWWqyNtXduL7aapqJKt6ke1Dtvm4XN2z+CJjmq0XoDg6E49wQk5ceIx69RbQDNRNUbwWoJ5FEjeGIzU"
+        "N34+xhHzZmk16zMWB2/QBQBaSRyavrMit08cjlaYgWwG/ZKqy0NyUP6DGTuERKs0VdTe4RGSpGHUwzGTzzsGm/eGkOpPkGqo1cmP"
+        "dXlnzoRF5WJcoAvLmFUOALZrdzQ+pdMyrlUTnSAfJ3XG17wtlnyoOpi9D5Ow3tQi0fQpGFMD3zVkL118nnHjd4xi1lz1NEspqM/D"
+        "M5xHTVzF9c/W8XpKL/Zh1kcGKzDtZtVhbdgTJP9HZQEN5vZyWcQKPKgc8TetKgCWr8GcXI8pF8YCvHNg2BDEz8XglzFByxSJMDuF"
+        "0c91QaHufmhDjQfZUHYAb+iaDc3QPRnPXOmctO6jCPspiVrCdoSIePV0sZ8gc+v66Z/qhIsv4oEKVPgUWtNXJdr0tazzE3wmpFCl"
+        "Y4ycNkN+JWTDVrJnqGfSsnkhrChBLXLL21zjJN1VEHE+TAiZB+qZfp++EJ6MRHRexsMuCLbUilCAsQuH72VB5Avv/2tNMG7bckN6"
+        "CPpmEn1iRKfFU6KUp969bAjmIIjEmwNzrXDFGb4f2AyMEOVlYLBwY1W5g2v0uYMwBysrVY5VNAT3peNaaGE="));
+    QTemporaryFile vol;
+    if (!vol.open() || vol.write(header) != header.size()) {
+        report(false, QStringLiteral("passrecover: could not write the VeraCrypt test header"));
+        return;
+    }
+    vol.flush();
+    const passverify::Result good = passverify::veraTest(vol.fileName(), QByteArray("banana"));
+    report(good.matched && good.usable,
+           QStringLiteral("passrecover: built-in engine unlocks a VeraCrypt AES/SHA-512 header"), good.error);
+    const passverify::Result bad = passverify::veraTest(vol.fileName(), QByteArray("not-banana"));
+    report(!bad.matched && bad.usable,
+           QStringLiteral("passrecover: built-in engine rejects a wrong VeraCrypt passphrase (magic+CRC check)"));
+}
+
 } // namespace
 
 void passrecoverTests()
@@ -201,4 +229,5 @@ void passrecoverTests()
     foundTests();
     extractTests();
     builtinBitlockerTests();
+    builtinVeracryptTests();
 }

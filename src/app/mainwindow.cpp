@@ -74,6 +74,7 @@
 #include "thememaker.h"
 #include "componentsdialog.h"
 #include "decryptdialog.h"
+#include "decryptvol.h"
 #include "passrecoverdialog.h"
 #include "tryrepairdialog.h"
 #include "winredialog.h"
@@ -629,14 +630,21 @@ void MainWindow::createActions()
             return;
         const Disk *disk = m_udisks->diskOf(*v);
         const QString blockPath = disk ? disk->blockPath : QString();
-        DecryptDialog dialog(v->device, v->fsType, volumeTitle(*v), this);
+        QString target = v->device;
+#ifdef Q_OS_WIN
+        // BitLocker's manage-bde works on the drive letter of the unlocked volume, not a device path.
+        const QStringList mounts = v->mounts();
+        target = mounts.isEmpty() ? QString() : decryptvol::driveLetterOf(mounts.constFirst());
+        if (target.isEmpty()) {
+            statusBar()->showMessage(tr("Give the drive a letter (open it once) before removing encryption."), 8000);
+            return;
+        }
+#endif
+        DecryptDialog dialog(target, v->fsType, volumeTitle(*v), this);
         dialog.exec();
         // The drive may now be a plain filesystem - re-probe it so the view shows what's really there.
         m_udisks->rescan(blockPath);
     });
-#ifdef Q_OS_WIN
-    m_removeEncryption->setVisible(false); // LUKS decrypt is Linux's; BitLocker uses Windows' own Turn off BitLocker
-#endif
 
     m_luksBackup = new QAction(themeIcon("document-save", "document-save"), tr("Back Up Encryption &Header…"), this);
     m_luksBackup->setObjectName(QStringLiteral("luksBackup"));
@@ -1930,10 +1938,16 @@ void MainWindow::updateActions()
     m_unlock->setEnabled(v && v->encrypted && v->cleartextPath.isEmpty() && !busy);
     m_lock->setEnabled(v && v->encrypted && !v->cleartextPath.isEmpty() && !v->isSystem && !busy);
     m_recoverPass->setEnabled(v && v->encrypted && v->cleartextPath.isEmpty() && !busy && PassRecoverDialog::possible(v->fsType));
-    // Remove Encryption: a locked LUKS drive that is writable (reencrypt rewrites it, so it must be
-    // lockable, not in use, and not read-only or a system drive).
+    // Remove Encryption. On Linux it is a locked LUKS drive that is writable (reencrypt rewrites it,
+    // so it must be lockable, not in use, and not read-only or a system drive). On Windows it is an
+    // unlocked BitLocker drive (manage-bde -off decrypts it in place, so it needs a drive letter).
+#ifdef Q_OS_WIN
+    m_removeEncryption->setEnabled(v && v->encrypted && !v->mounts().isEmpty() && !v->isSystem
+                                   && DecryptDialog::possible(v->fsType));
+#else
     m_removeEncryption->setEnabled(v && v->encrypted && v->cleartextPath.isEmpty() && !v->isSystem && changeable
                                    && DecryptDialog::possible(v->fsType));
+#endif
 #ifdef Q_OS_WIN
     // BitLocker's password changes while it's unlocked; Windows' own drive uses the TPM.
     m_changePass->setEnabled(changeable && v && v->encrypted && !v->cleartextPath.isEmpty() && !v->isSystem);

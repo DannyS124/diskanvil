@@ -109,9 +109,11 @@ bool PassRecoverDialog::possible(const QString &fsType)
 {
 #ifdef Q_OS_WIN
     // On Windows there is no cryptsetup, so the built-in engine does the work in-process (the app
-    // runs as administrator, so it can read the drive). It covers LUKS and BitLocker; VeraCrypt
-    // still points to the Live USB until the built-in engine learns it.
-    return detect(fsType) == Format::Luks || detect(fsType) == Format::BitLocker;
+    // runs as administrator, so it can read the drive). It now covers LUKS, BitLocker and VeraCrypt
+    // (AES volumes). A VeraCrypt volume keeps nothing in the clear, so Windows only recognises it
+    // when the drive still names it (crypto_TCRYPT/crypto_unknown); a bare RAW partition won't offer.
+    const Format f = detect(fsType);
+    return f == Format::Luks || f == Format::BitLocker || f == Format::VeraCrypt;
 #else
     // Any encrypted format DiskAnvil knows. Reading the drive needs root, but the run escalates
     // itself (DiskAnvil Live's sudo, or pkexec on a PC), so a normal user can use it too.
@@ -329,6 +331,10 @@ PassRecoverDialog::~PassRecoverDialog()
     if (m_cancel)
         m_cancel->store(true);
     if (m_process) {
+        // Tell the detached worker to stop (the cancel file it polls) so the root-owned cryptsetup /
+        // hashcat children quit instead of running on after the window closes - otherwise the fans
+        // stay loud with nothing on screen. Leave the file in place: the worker removes it on exit.
+        { QFile c(QString::fromLatin1(kCancel)); if (!c.open(QIODevice::WriteOnly)) {} }
         // Detach and let it clean itself up when it exits; never block here. Blocking in the
         // destructor (or letting ~QProcess block killing-and-waiting the root process under pkexec)
         // is what froze the app on close. The script's own `timeout` guard bounds the work.
@@ -524,11 +530,16 @@ void PassRecoverDialog::start()
     if (!prepareCandidates(job))
         return;
 
+    // A stop from a previous run leaves its cancel file behind only until that run's own cleanup; clear
+    // it here too so this fresh run can't be aborted the instant its first worker checks for it.
+    QFile::remove(QString::fromLatin1(kCancel));
+
     // Where the app can already read the drive itself (Windows runs as administrator), use the
-    // built-in engine in-process rather than a subprocess. It covers LUKS and BitLocker.
+    // built-in engine in-process rather than a subprocess. It covers LUKS, BitLocker and VeraCrypt.
     bool builtin = false;
 #ifdef Q_OS_WIN
-    builtin = (job.format == passrecover::Format::Luks || job.format == passrecover::Format::BitLocker);
+    builtin = (job.format == passrecover::Format::Luks || job.format == passrecover::Format::BitLocker
+               || job.format == passrecover::Format::VeraCrypt);
 #endif
     if (builtin) {
         runBuiltin(job);
@@ -669,6 +680,11 @@ void PassRecoverDialog::stop()
     }
     if (!m_process)
         return;
+    // Tell the escalated worker to stop by creating the cancel file it polls. The heavy cryptsetup /
+    // hashcat work runs as root (under pkexec it is detached from us), so a signal from this
+    // unprivileged process can't reach it — but it reads this file and quits, killing its children.
+    // Without this the swarm keeps burning the CPU/GPU after Stop (the fans stay loud).
+    { QFile c(QString::fromLatin1(kCancel)); if (!c.open(QIODevice::WriteOnly)) {} }
     QProcess *p = m_process;
     m_process = nullptr;
     p->disconnect(this);

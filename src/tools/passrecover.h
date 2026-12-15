@@ -49,6 +49,9 @@ inline constexpr char kHashEnd[] = "DISKANVIL-REC-HASH-END";
 inline constexpr char kWords[] = "/tmp/diskanvil-rec.words";
 inline constexpr char kHash[] = "/tmp/diskanvil-rec.hash";
 inline constexpr char kPot[] = "/tmp/diskanvil-rec.pot";
+// The dialog creates this to stop a run: the escalated worker polls it and quits (killing its
+// cryptsetup/hashcat children), which an unprivileged signal to the root process could not do.
+inline constexpr char kCancel[] = "/tmp/diskanvil-rec.cancel";
 
 // Which encrypted format a volume's file-system type names; None when it isn't encrypted.
 Format detect(const QString &fsType);

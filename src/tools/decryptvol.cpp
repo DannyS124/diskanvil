@@ -23,6 +23,53 @@ bool possible(const QString &fsType)
     return t == QLatin1String("crypto_luks") || t.contains(QLatin1String("luks"));
 }
 
+bool possibleBitLocker(const QString &fsType)
+{
+    return fsType.compare(QLatin1String("BitLocker"), Qt::CaseInsensitive) == 0
+           || fsType.toLower().contains(QLatin1String("bitlocker"));
+}
+
+QStringList winOffCommand(const QString &driveLetter)
+{
+    return {QStringLiteral("manage-bde"), QStringLiteral("-off"), driveLetter};
+}
+
+QStringList winStatusCommand(const QString &driveLetter)
+{
+    return {QStringLiteral("manage-bde"), QStringLiteral("-status"), driveLetter};
+}
+
+int winDecryptProgress(const QString &statusText)
+{
+    // manage-bde -status prints a line like "    Percentage Encrypted: 57.2%". As decryption runs
+    // that figure falls from 100 to 0, so how far decrypted = 100 - it.
+    static const QRegularExpression re(
+        QStringLiteral("Percentage Encrypted:\\s*([0-9]+(?:\\.[0-9]+)?)\\s*%"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = re.match(statusText);
+    if (!m.hasMatch())
+        return -1;
+    int done = 100 - int(m.captured(1).toDouble() + 0.5);
+    return done < 0 ? 0 : done > 100 ? 100 : done;
+}
+
+bool winFullyDecrypted(const QString &statusText)
+{
+    // The "Conversion Status" line reads "Fully Decrypted" once it is finished.
+    static const QRegularExpression re(
+        QStringLiteral("Conversion Status:\\s*Fully Decrypted"), QRegularExpression::CaseInsensitiveOption);
+    return re.match(statusText).hasMatch();
+}
+
+QString driveLetterOf(const QString &mountPoint)
+{
+    // A Windows mount point is like "D:\\" or "D:/"; manage-bde wants "D:".
+    const QString t = mountPoint.trimmed();
+    if (t.size() >= 2 && t.at(0).isLetter() && t.at(1) == QLatin1Char(':'))
+        return t.left(2).toUpper();
+    return {};
+}
+
 QString script(const QString &device)
 {
     const QString dev = shellQuote(device);

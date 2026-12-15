@@ -289,8 +289,10 @@ QString script(const Job &job)
     // presence also tells the other workers to stop) and a running tally of how many were tried.
     const QString foundRaw = QStringLiteral("/tmp/diskanvil-rec.found");
     const QString progRaw = QStringLiteral("/tmp/diskanvil-rec.prog");
+    const QString cancelRaw = QLatin1String(kCancel);
     const QString found = q(foundRaw);
     const QString prog = q(progRaw);
+    const QString cancel = q(cancelRaw);
 
     QStringList s;
     s << QStringLiteral("set +e");
@@ -298,9 +300,10 @@ QString script(const Job &job)
     // These scratch files hold key material; keep them private and remove them on any exit so
     // nothing root-owned and readable is left behind in /tmp.
     s << QStringLiteral("umask 077");
-    s << QStringLiteral("trap 'rm -f %1 %2 %3 %4' EXIT")
-             .arg(QLatin1String(kHash), QLatin1String(kPot)).arg(foundRaw, progRaw);
-    s << QStringLiteral("rm -f %1 %2").arg(hash, pot); // never trust a leftover from before
+    s << QStringLiteral("trap 'rm -f %1 %2 %3 %4 %5' EXIT")
+             .arg(QLatin1String(kHash), QLatin1String(kPot)).arg(foundRaw, progRaw, cancelRaw);
+    // Never trust a leftover from before - a stale cancel file would stop the new run at once.
+    s << QStringLiteral("rm -f %1 %2 %3").arg(hash, pot, cancel);
     s << QStringLiteral("echo %1").arg(QLatin1String(kStart));
 
     if (job.engine == Engine::Cryptsetup) {
@@ -314,6 +317,7 @@ QString script(const Job &job)
         s << QStringLiteral("export DA_ARGS='%1'").arg(typeArgs);
         s << QStringLiteral("export DA_DEV=%1").arg(dev);
         s << QStringLiteral("export DA_FOUND=%1").arg(found);
+        s << QStringLiteral("export DA_STOP=%1").arg(cancel);
         s << QStringLiteral("export DA_PROG=%1").arg(prog);
         s << QStringLiteral(": > \"$DA_PROG\"");
         s << QStringLiteral("CORES=$(nproc 2>/dev/null || echo 2)");
@@ -332,13 +336,15 @@ QString script(const Job &job)
                             "[ \"$P\" -gt \"$SAFE\" ] && P=$SAFE; fi");
         s << QStringLiteral("echo \"[DiskAnvil] Trying on $P of $CORES CPU core(s)…\"");
         // Report the running count every couple of seconds until a worker records a hit.
-        s << QStringLiteral("( while [ ! -e \"$DA_FOUND\" ]; do c=$(wc -l < \"$DA_PROG\" 2>/dev/null); "
+        s << QStringLiteral("( while [ ! -e \"$DA_FOUND\" ] && [ ! -e \"$DA_STOP\" ]; do "
+                            "c=$(wc -l < \"$DA_PROG\" 2>/dev/null); "
                             "echo \"%1 ${c:-0}\"; sleep 2; done ) &").arg(QLatin1String(kTry));
         s << QStringLiteral("RPID=$!");
-        // One worker per candidate: skip at once if another already found it, record a hit in the
-        // sentinel, and exit 255 so xargs stops launching the rest. nice lowers priority.
+        // One worker per candidate: skip at once if another already found it, or if the dialog asked
+        // to stop (DA_STOP appears), record a hit in the sentinel, and exit 255 so xargs stops
+        // launching the rest. So Stop halts the whole swarm even when the app can't signal root.
         s << QStringLiteral("nice -n 10 xargs -P \"$P\" -d '\\n' -n 1 sh -c '"
-                            "[ -e \"$DA_FOUND\" ] && exit 255; "
+                            "{ [ -e \"$DA_FOUND\" ] || [ -e \"$DA_STOP\" ]; } && exit 255; "
                             "if printf \"%s\\n\" \"$1\" | cryptsetup open --test-passphrase $DA_ARGS \"$DA_DEV\" "
                             ">/dev/null 2>&1; then printf \"%s\" \"$1\" > \"$DA_FOUND\"; exit 255; fi; "
                             "echo x >> \"$DA_PROG\"' _ < %1").arg(words);
@@ -435,7 +441,14 @@ QString script(const Job &job)
         s << (run + QStringLiteral(" &"));
         s << QStringLiteral("HC_RUN=$!");
         s << QStringLiteral("echo \"$HC_RUN\" > \"$HCPID\"");
+        // Watch for the dialog's Stop (the cancel file): kill hashcat at once so the GPU stops instead
+        // of running on after Stop. A signal from the app can't reach a root-owned hashcat; this can.
+        s << QStringLiteral("( while kill -0 \"$HC_RUN\" 2>/dev/null; do "
+                            "[ -e %1 ] && { kill -9 \"$HC_RUN\" 2>/dev/null; break; }; sleep 1; done ) &")
+                 .arg(cancel);
+        s << QStringLiteral("WPID=$!");
         s << QStringLiteral("wait \"$HC_RUN\"; rc=$?");
+        s << QStringLiteral("kill \"$WPID\" 2>/dev/null; wait \"$WPID\" 2>/dev/null");
         s << QStringLiteral("rm -f \"$HCPID\"");
         // hashcat writes the potfile only on a genuine crack, so read the result from there — never
         // from --show's stdout, which also prints diagnostics that must not be mistaken for a match.

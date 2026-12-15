@@ -647,6 +647,96 @@ Result bitlk(DevReader &f, const QByteArray &passphrase)
     return r;
 }
 
+// --- VeraCrypt / TrueCrypt ---
+// A VeraCrypt volume has nothing in the clear: the first 64 bytes are a random salt and the next 448
+// are the header, encrypted with a key derived from the passphrase by PBKDF2. To test a passphrase
+// we derive that key, AES-256-XTS-decrypt the header (as data unit 0), and look for the "VERA" (or
+// "TRUE") magic plus the two CRC-32s the header stores. Magic and both CRCs together rule out a
+// false match. Only AES volumes are covered - OpenSSL has no Serpent or Twofish, so VeraCrypt's
+// cipher cascades are out of reach here (cryptsetup on Linux still does those).
+
+quint32 crc32ieee(const unsigned char *data, size_t len)
+{
+    static quint32 table[256];
+    static bool built = false;
+    if (!built) {
+        for (quint32 i = 0; i < 256; ++i) {
+            quint32 c = i;
+            for (int k = 0; k < 8; ++k)
+                c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            table[i] = c;
+        }
+        built = true;
+    }
+    quint32 crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i)
+        crc = table[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFu;
+}
+
+// AES-256-XTS decrypt `enc` as a single data unit numbered 0 (16-byte zero tweak); key is 64 bytes.
+QByteArray xtsUnit0(const QByteArray &enc, const QByteArray &key)
+{
+    if (key.size() != 64)
+        return {};
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    if (!ctx)
+        return {};
+    unsigned char iv[16];
+    std::memset(iv, 0, sizeof(iv));
+    QByteArray out(enc.size(), Qt::Uninitialized);
+    int len = 0;
+    const bool ok = EVP_DecryptInit_ex(ctx, EVP_aes_256_xts(), nullptr,
+                                       reinterpret_cast<const unsigned char *>(key.constData()), iv) == 1
+        && EVP_DecryptUpdate(ctx, reinterpret_cast<unsigned char *>(out.data()), &len,
+                             reinterpret_cast<const unsigned char *>(enc.constData()), int(enc.size())) == 1;
+    EVP_CIPHER_CTX_free(ctx);
+    if (!ok)
+        return {};
+    out.resize(len);
+    return out;
+}
+
+struct VeraPrf {
+    const char *digest; // the OpenSSL name; some (RIPEMD160/WHIRLPOOL) may be absent, then skipped
+    quint64 iters;      // VeraCrypt's non-system default for this hash, PIM 0
+};
+
+Result vera(DevReader &f, const QByteArray &passphrase)
+{
+    Result r;
+    const QByteArray vol = f.readAt(0, 512);
+    if (vol.size() < 512) {
+        r.error = QStringLiteral("could not read the volume header");
+        return r;
+    }
+    const QByteArray salt = vol.mid(0, 64);
+    const QByteArray enc = vol.mid(64, 448);
+    static const VeraPrf prfs[] = {
+        {"SHA512", 500000}, {"SHA256", 500000}, {"BLAKE2S-256", 500000},
+        {"RIPEMD160", 655331}, {"WHIRLPOOL", 500000},
+    };
+    r.usable = true; // the header can be read and tested, so a non-match is a confident "no"
+    for (const VeraPrf &prf : prfs) {
+        const QByteArray key = pbkdf2(passphrase, salt, prf.iters, QByteArray(prf.digest), 64);
+        if (key.size() != 64)
+            continue; // this digest isn't in the OpenSSL build
+        const QByteArray h = xtsUnit0(enc, key);
+        if (h.size() != 448)
+            continue;
+        if (!h.startsWith(QByteArray("VERA")) && !h.startsWith(QByteArray("TRUE")))
+            continue;
+        const auto u = reinterpret_cast<const uchar *>(h.constData());
+        const quint32 crcKeys = qFromBigEndian<quint32>(u + 8);    // over decrypted bytes 192..447
+        const quint32 crcHdr = qFromBigEndian<quint32>(u + 188);   // over decrypted bytes 0..187
+        if (crc32ieee(u, 188) == crcHdr && crc32ieee(u + 192, 256) == crcKeys) {
+            r.matched = true;
+            return r;
+        }
+    }
+    return r; // usable, not matched: wrong passphrase (or a cipher cascade we can't do)
+}
+
 } // namespace
 
 Format detect(const QString &path)
@@ -718,11 +808,30 @@ Result bitlkTestHash(const QString &hash, const QByteArray &passphrase)
     return r;
 }
 
+Result veraTest(const QString &path, const QByteArray &passphrase)
+{
+    Result r;
+    DevReader f;
+    if (!f.open(path)) {
+        r.error = QStringLiteral("could not open the drive (%1)").arg(path);
+        return r;
+    }
+    return vera(f, passphrase);
+}
+
 Result test(const QString &path, const QByteArray &passphrase)
 {
-    if (detect(path) == Format::BitLocker)
+    switch (detect(path)) {
+    case Format::BitLocker:
         return bitlkTest(path, passphrase);
-    return luksTest(path, passphrase);
+    case Format::Luks1:
+    case Format::Luks2:
+        return luksTest(path, passphrase);
+    case Format::Unknown:
+        break;
+    }
+    // No LUKS or BitLocker signature: it may be VeraCrypt, which keeps nothing in the clear.
+    return veraTest(path, passphrase);
 }
 
 QString brute(const QString &path, const QString &wordlistPath, const std::atomic<bool> &cancel,
