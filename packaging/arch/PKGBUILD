@@ -38,7 +38,7 @@ optdepends=(
   'ldmtool: open Windows dynamic disks (from the AUR)'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
-sha256sums=('dc44c67ff8d0e3f57beb123fffbd273da1ed0222036e5e613d258a3c49823964')
+sha256sums=('4aacf049d5b4eb75039eeac3c71a569fd84f75e5934421ef2416175d73e7357b')
 
 
 build() {
