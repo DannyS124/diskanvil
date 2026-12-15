@@ -43,6 +43,23 @@ using namespace passrecover;
 
 namespace {
 
+// The big rockyou list as a real file on disk, if it was shipped with this install: next to the
+// program (Windows, portable zip), under share/diskanvil (Linux, Flatpak, the Live USB), or in the
+// source tree (a dev build). Empty if none is there - the embedded copy is then used instead.
+QString bigListFile()
+{
+    const QString app = QCoreApplication::applicationDirPath();
+    const QStringList candidates = {
+        app + QStringLiteral("/wordlists/rockyou.txt"),
+        app + QStringLiteral("/../share/diskanvil/wordlists/rockyou.txt"),
+        app + QStringLiteral("/../data/wordlists/rockyou.txt"),
+    };
+    for (const QString &c : candidates)
+        if (QFileInfo::exists(c))
+            return QFileInfo(c).absoluteFilePath();
+    return {};
+}
+
 QStringList asRoot(const QString &script)
 {
 #ifdef Q_OS_WIN
@@ -444,7 +461,13 @@ bool PassRecoverDialog::prepareCandidates(passrecover::Job &job)
     }
     case Attack::Wordlist: {
         if (m_useBig->isChecked()) {
-            // The big built-in list: copy the embedded rockyou file out to where the engines read it.
+            // Prefer the rockyou file shipped on disk - no copy, and it's the same file the person
+            // can point their own tools at. Otherwise fall back to the copy built into the program.
+            const QString onDisk = bigListFile();
+            if (!onDisk.isEmpty()) {
+                job.wordlistPath = onDisk;
+                return true;
+            }
             QFile src(QStringLiteral(":/data/wordlists/rockyou.txt"));
             QFile dst{QString::fromLatin1(kWords)};
             if (!src.open(QIODevice::ReadOnly) || !dst.open(QIODevice::WriteOnly | QIODevice::Truncate))

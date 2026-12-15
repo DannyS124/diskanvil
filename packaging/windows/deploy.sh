@@ -7,6 +7,12 @@ exe=$1 out=$2 sysroot=$3/ucrt64
 mkdir -p "$out"
 cp "$exe" "$out/"
 
+# Built-in password lists as real files next to the program (the installer's catch-all picks up
+# the whole folder), so recovery has them without a download and they work with other tools too.
+repo="$(cd "$(dirname "$0")/../.." && pwd)"
+mkdir -p "$out/wordlists"
+cp "$repo/data/wordlists/rockyou.txt" "$repo/data/wordlists/common-passwords.txt" "$out/wordlists/" 2>/dev/null || true
+
 # Where DLLs come from: the MSYS2 libraries first, then the compiler's own runtime.
 search=("$sysroot/bin" /usr/x86_64-w64-mingw32/bin)
 # offscreen: for --dump and --screenshot, which draw without a screen.

@@ -35,7 +35,7 @@ jobs=$(awk '/MemAvailable/ {print int($2 / 1048576)}' /proc/meminfo); [ "$jobs" 
 cmake --build /build -j "$jobs" >>/build.log 2>&1 || { grep -E "error" /build.log | head -30; exit 1; }
 echo "build OK, $(grep -c 'warning:' /build.log) warnings"
 failed=0
-for suite in addons gpt copy usage backup rescuemap catalog fuzz health jobs recover rescueusb stickcheck images isomode windows lostfiles viruses registry startup boot newids fat32 luks savefiles clonezilla; do
+for suite in addons gpt copy usage backup rescuemap catalog fuzz health jobs recover rescueusb stickcheck images isomode windows lostfiles viruses registry startup boot newids fat32 luks savefiles clonezilla passrecover components recover-live decryptvol; do
     if QT_QPA_PLATFORM=offscreen /build/diskanvil-selftest --$suite >/tmp/$suite.log 2>&1; then
         echo "  $suite: passed"
     else
