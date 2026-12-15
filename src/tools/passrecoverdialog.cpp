@@ -66,14 +66,14 @@ QStringList asRoot(const QString &script)
     Q_UNUSED(script)
     return {};
 #else
-    // Reading the drive needs root. DiskAnvil Live has passwordless sudo; on a PC the admin
-    // password goes through pkexec. Already root (or Live's root): run it straight.
+    // Reading the drive needs root. Already root (a root live session): run it straight. DiskAnvil
+    // Live's rescue user has passwordless sudo; on an ordinary PC the admin password goes via pkexec.
     const QStringList inner{QStringLiteral("bash"), QStringLiteral("-c"), script};
+    if (::geteuid() == 0)
+        return host::command(inner);
     if (rescue::runningInRescue())
         return QStringList{QStringLiteral("sudo"), QStringLiteral("-n")} + inner;
-    if (::geteuid() != 0)
-        return host::command(QStringList{QStringLiteral("pkexec")} + inner);
-    return host::command(inner);
+    return host::command(QStringList{QStringLiteral("pkexec")} + inner);
 #endif
 }
 

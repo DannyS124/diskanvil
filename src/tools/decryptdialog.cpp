@@ -30,11 +30,11 @@ QStringList asRoot(const QString &script)
     return {};
 #else
     const QStringList inner{QStringLiteral("bash"), QStringLiteral("-c"), script};
+    if (::geteuid() == 0)
+        return host::command(inner);
     if (rescue::runningInRescue())
         return QStringList{QStringLiteral("sudo"), QStringLiteral("-n")} + inner;
-    if (::geteuid() != 0)
-        return host::command(QStringList{QStringLiteral("pkexec")} + inner);
-    return host::command(inner);
+    return host::command(QStringList{QStringLiteral("pkexec")} + inner);
 #endif
 }
 } // namespace
