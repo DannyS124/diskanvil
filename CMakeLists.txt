@@ -460,6 +460,10 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/diskanvil.1 DESTINATION ${CMAKE_INSTAL
 # download and they can also be fed to the person's own tools. Also built into the program.
 install(FILES data/wordlists/common-passwords.txt data/wordlists/rockyou.txt
         DESTINATION ${CMAKE_INSTALL_DATADIR}/diskanvil/wordlists)
+# Hash extractors the recovery feature runs (from hashcat, MIT). Shipped because some distributions
+# don't install them on PATH; the recovery code also looks in this directory.
+install(PROGRAMS data/tools/bitlocker2hashcat.py data/tools/luks2hashcat.py
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/diskanvil/tools)
 # Disk Cleanup starts these to shrink the journal and the package cache; see the files for why they're units.
 # Off for Flatpak and AppImage builds, which can't add system units.
 option(DISKANVIL_SYSTEMD_UNIT "Install the journal cleanup unit" ON)

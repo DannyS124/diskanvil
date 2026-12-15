@@ -100,7 +100,8 @@ QString findToolFn()
 {
     return QStringLiteral(
         "find_tool() { for c in \"$@\"; do command -v \"$c\" >/dev/null 2>&1 && { echo \"$c\"; return 0; }; "
-        "for d in /usr/lib/john /usr/share/john /usr/lib64/john /usr/libexec/john; do "
+        "for d in /usr/share/diskanvil/tools /usr/local/share/diskanvil/tools /usr/lib/john /usr/share/john "
+        "/usr/lib64/john /usr/libexec/john /usr/share/hashcat/tools /usr/lib/hashcat/tools; do "
         "[ -x \"$d/$c\" ] && { echo \"$d/$c\"; return 0; }; done; done; return 1; }\n");
 }
 
